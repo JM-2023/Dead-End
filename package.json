@@ -1,0 +1,25 @@
+{
+  "name": "dead-end",
+  "private": true,
+  "version": "1.0.0",
+  "description": "DEAD END - a first-person horror maze game that runs in the browser (web remake of Maze-Hunt)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "audio": "bash scripts/convert-audio.sh"
+  },
+  "dependencies": {
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/three": "^0.186.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  }
+}
