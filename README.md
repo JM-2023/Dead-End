@@ -89,10 +89,30 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
 - In first person you see your own hand holding the torch. It sways with your stride, lags behind fast turns, and is lit only by the light bouncing back from where the beam lands.
 - The flashlight has an auto-iris, like a real eye. It dims when the beam lands on something close, so a wall or a face right in front of you is not blown out.
 - Props have bevelled edges and soft contact shadows where they meet the floor. Bodies under sheets and body bags are sculpted, not built from boxes.
-- A post pass adds tone mapping, colour grading, chromatic fringing, a blink warp, a fear wobble, a hurt flash and film grain. Exponential fog and drifting dust in the beam limit how far you can see.
+- A post pass adds tone mapping, colour grading, chromatic fringing, a blink warp, a fear wobble, a hurt flash and film grain. In Photoreal it also adds ambient occlusion and bloom (see below). Exponential fog and drifting dust in the beam limit how far you can see.
 - **The director:** when nothing is hunting you, it stages something now and then: footsteps behind you, a distant bang, a burst of sparks, a blackout, a whisper, breathing, or a glimpse of the creature at the end of a corridor that is gone when you get close. None of it can hurt you.
 - The audio is positional, using HRTF panning. Walls muffle sounds that are behind them, and corridors add reverb. Footsteps, doors, drips and the ambient drone are synthesised live. The creature's voice uses the author's own recordings.
-- There are three difficulty levels: Easy, Normal and Nightmare. Settings cover mouse sensitivity, invert Y, field of view, graphics quality, volume and head bob. Your best runs are saved in the browser.
+- There are three difficulty levels: Easy, Normal and Nightmare. Settings cover mouse sensitivity, invert Y, field of view, graphics quality, frame rate limit, volume and head bob. Your best runs are saved in the browser.
+
+### Graphics quality and heat
+Three graphics levels can be switched at any time in Settings, and take effect at once:
+- **Low:** for older machines. Lower resolution, no shadows and no multisampling.
+- **Normal (default):** the standard look, tuned to run cool.
+- **Photoreal:** adds on top of Normal:
+  - Ambient occlusion (soft darkening where surfaces meet) and a gentle bloom on bright bulbs.
+  - Parallax relief: bricks, tiles, seams and cracks have real depth as you walk past them.
+  - Fine surface detail on walls, floors and props, wet patches on the floors and damp streaks on the walls that catch the light.
+  - The torch projects a real beam pattern: a hot centre, the reflector's ring and a dirty lens. Light from where the beam lands spills back into the corridor.
+  - The nearest lamp casts shadows, and walls block its light.
+  - The creature's skin is wrinkled and blotched, with a faint damp sheen.
+
+To keep the machine cool, the game never draws more frames than it needs:
+- Frames are capped at 60 per second by default. The limit can be set to 30 (coolest) or turned off.
+- Menus and the title screen draw at 30 frames per second, and a paused game at 5.
+- Each quality level has a pixel budget, so a large or very sharp screen does not multiply the work.
+- In Photoreal, the resolution lowers itself if the GPU cannot keep up, and recovers when it can.
+
+As a rough guide, on an Apple M4 Max with a 1280 x 720 window on a Retina screen (Photoreal draws 2560 x 1440 there, Normal 1920 x 1080), the game alone kept the GPU about 28% busy in Photoreal at 60 fps, 17% in Photoreal at 30 fps, 23% in Normal at 60 fps and 9% in Low. Without the cap (144 fps), Photoreal took about 57%.
 
 ## Project layout
 
@@ -122,7 +142,8 @@ src/
   render/
     sdf.ts              Signed distance shapes and a surface-nets mesher
     viewmodel.ts        The hand and torch seen in first person
-    post.ts             HDR post pass: tone mapping, grading, lens effects
+    post.ts             HDR post pass: ambient occlusion, bloom, tone mapping, grading, lens effects
+    surface.ts          Photoreal material detail: parallax relief, micro detail, wet patches, skin
     dust.ts             Dust drifting in the flashlight beam
   systems/
     audio.ts            WebAudio: positional emitters, reverb, synthesised sounds
@@ -150,6 +171,7 @@ The tests check these things:
 - A blink goes through a wall but never lands inside a wall, a prop or outside the maze.
 - The tutorial can only be finished by blinking through its wall, and every area gets a zone.
 - The sculpting mesher builds a closed, outward-facing mesh with valid skin weights.
+- Saved settings from older versions are mapped onto the current quality levels and frame rate limits.
 - Every source file is English-only.
 
 ## Audio

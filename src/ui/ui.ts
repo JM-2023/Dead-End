@@ -1,15 +1,35 @@
 import { DIFFICULTY, type Difficulty } from '../config';
 
+export type Quality = 'low' | 'normal' | 'photoreal';
+
 export interface Settings {
   sensitivity: number;
   fov: number;
   volume: number;
-  quality: 'low' | 'medium' | 'high';
+  /** Low for weak machines, Normal, or Photoreal (ambient occlusion, bloom, deep textures, lamp shadows). */
+  quality: Quality;
+  /** Frames per second at most; 0 = as fast as the display allows. Lower runs cooler. */
+  fpsCap: number;
   headBob: boolean;
   invertY: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { sensitivity: 1, fov: 75, volume: 0.8, quality: 'high', headBob: true, invertY: false };
+export const DEFAULT_SETTINGS: Settings = { sensitivity: 1, fov: 75, volume: 0.8, quality: 'normal', fpsCap: 60, headBob: true, invertY: false };
+
+const QUALITY_NOTES: Record<Quality, string> = {
+  low: 'For older machines: lower resolution, no shadows.',
+  normal: 'The standard look. Runs cool.',
+  photoreal:
+    'Ambient occlusion, bloom, relief-mapped walls and floors, wet floors, lamp shadows and detailed skin. Uses more power; the resolution lowers itself if the GPU falls behind.',
+};
+
+/** Settings saved by older versions used other names for the quality levels. */
+export function migrateSettings(s: Settings): Settings {
+  const q = s.quality as string;
+  const quality: Quality = q === 'low' || q === 'photoreal' ? q : 'normal';
+  const fpsCap = [0, 30, 60].includes(Number(s.fpsCap)) ? Number(s.fpsCap) : 60;
+  return { ...s, quality, fpsCap };
+}
 
 export function loadJSON<T>(key: string, fallback: T): T {
   try {
@@ -354,7 +374,7 @@ export class UI {
       const sync = () => {
         let v: string | number | boolean = el.value;
         if (el instanceof HTMLInputElement && el.type === 'checkbox') v = el.checked;
-        else if (el instanceof HTMLInputElement) v = Number(el.value);
+        else if (el instanceof HTMLInputElement || el.dataset.num !== undefined) v = Number(el.value);
         (s as unknown as Record<string, unknown>)[key] = v;
         if (out && typeof v === 'number') out.textContent = fmt[key](v);
         this.settingsCb?.(s);
@@ -363,6 +383,13 @@ export class UI {
       el.onchange = sync;
       if (out) out.textContent = fmt[key](Number(el.value));
     });
+    const note = m.querySelector<HTMLElement>('[data-quality-note]');
+    const quality = m.querySelector<HTMLSelectElement>('[data-set="quality"]');
+    if (note && quality) {
+      const say = () => (note.textContent = QUALITY_NOTES[quality.value as Quality] ?? '');
+      say();
+      quality.addEventListener('change', say);
+    }
   }
 
   closeSettings() {

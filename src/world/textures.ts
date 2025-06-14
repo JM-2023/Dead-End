@@ -48,6 +48,60 @@ function fbm(u: number, v: number, base: number, oct: number, seed: number): num
   return sum / norm;
 }
 
+/**
+ * Tileable cell noise over [0,1)^2 with `cells` cells a side. Returns the distance to the
+ * boundary between the two nearest cells (in UV units) and their ids.
+ */
+function worley(u: number, v: number, cells: number, seed: number): { edge: number; id1: number; id2: number } {
+  const x = u * cells;
+  const y = v * cells;
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  let d1 = Infinity;
+  let d2 = Infinity;
+  let p1x = 0;
+  let p1y = 0;
+  let p2x = 0;
+  let p2y = 0;
+  let id1 = 0;
+  let id2 = 0;
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const cx = xi + ox;
+      const cy = yi + oy;
+      const wx = ((cx % cells) + cells) % cells;
+      const wy = ((cy % cells) + cells) % cells;
+      const px = cx + 0.15 + hash2(wx, wy, seed) * 0.7;
+      const py = cy + 0.15 + hash2(wx, wy, seed + 1) * 0.7;
+      const d = (px - x) ** 2 + (py - y) ** 2;
+      const id = wy * cells + wx;
+      if (d < d1) {
+        d2 = d1;
+        p2x = p1x;
+        p2y = p1y;
+        id2 = id1;
+        d1 = d;
+        p1x = px;
+        p1y = py;
+        id1 = id;
+      } else if (d < d2) {
+        d2 = d;
+        p2x = px;
+        p2y = py;
+        id2 = id;
+      }
+    }
+  }
+  // Distance from the point to the bisector of the two nearest sites.
+  const mx = (p1x + p2x) / 2;
+  const my = (p1y + p2y) / 2;
+  const nx = p2x - p1x;
+  const ny = p2y - p1y;
+  const len = Math.hypot(nx, ny) || 1;
+  const edge = Math.abs(((x - mx) * nx + (y - my) * ny) / len) / cells;
+  return { edge, id1, id2 };
+}
+
 interface Painter {
   (u: number, v: number, x: number, y: number): { r: number; g: number; b: number; h: number; rough: number };
 }
@@ -73,6 +127,14 @@ function bake(size: number, paint: Painter, bump: number): TexSet {
       height[k] = p.h;
     }
   }
+  // The normal map's alpha carries the height (0 = deepest, 1 = top) for parallax relief in Photoreal.
+  let hMin = Infinity;
+  let hMax = -Infinity;
+  for (let k = 0; k < n; k++) {
+    if (height[k] < hMin) hMin = height[k];
+    if (height[k] > hMax) hMax = height[k];
+  }
+  const hSpan = hMax - hMin > 1e-6 ? hMax - hMin : 1;
   const nrm = new Uint8ClampedArray(n * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -91,7 +153,7 @@ function bake(size: number, paint: Painter, bump: number): TexSet {
       nrm[k] = (nx * 0.5 + 0.5) * 255;
       nrm[k + 1] = (ny * 0.5 + 0.5) * 255;
       nrm[k + 2] = (nz * 0.5 + 0.5) * 255;
-      nrm[k + 3] = 255;
+      nrm[k + 3] = ((height[y * size + x] - hMin) / hSpan) * 255;
     }
   }
   const tex = (data: Uint8ClampedArray, srgb: boolean) => {
@@ -164,16 +226,30 @@ export function floorTextures(size = 512): TexSet {
       const n = fbm(u, v, 6, 5, 31);
       const fine = fbm(u, v, 96, 2, 33);
       const wet = fbm(u, v, 3, 4, 41);
-      const crackN = fbm(u, v, 12, 3, 51);
-      const crack = Math.abs(crackN - 0.5) < 0.012;
+      // Cracks only in a few places, thin and tapering, rather than a net over the whole floor.
+      // Cracks follow the edges of jittered cells (straight runs that meet at junctions, like
+      // real shrinkage cracks), only some edges break, and only in a few areas of the floor.
+      const crackMask = clamp01((fbm(u, v, 2, 2, 57) - 0.5) * 6);
+      let crack = false;
+      if (crackMask > 0) {
+        const ju = u + (fbm(u, v, 24, 3, 53) - 0.5) * 0.012;
+        const jv = v + (fbm(u, v, 24, 3, 54) - 0.5) * 0.012;
+        const w = worley(ju, jv, 10, 59);
+        crack = w.edge < 0.0022 * crackMask && hash2(Math.min(w.id1, w.id2), Math.max(w.id1, w.id2), 61) < 0.55;
+      }
       const puddle = clamp01((wet - 0.56) * 6);
+      // Dirt gathers along the seams; a few rust-brown stains.
+      const seamD = Math.min(fu, 1 - fu, fv, 1 - fv);
+      const stain = clamp01((fbm(u, v, 5, 4, 71) - 0.6) * 5);
       let lum = 0.3 + (n - 0.5) * 0.2 + (fine - 0.5) * 0.08;
-      if (seam || crack) lum *= 0.45;
+      lum *= 1 - 0.2 * clamp01(1 - seamD / 0.05) - 0.18 * stain;
+      if (seam) lum *= 0.45;
+      if (crack) lum *= 0.55;
       lum *= 1 - puddle * 0.35;
       return {
         r: lum * 0.98,
-        g: lum,
-        b: lum * 0.97,
+        g: lum * (1 - 0.06 * stain),
+        b: lum * (0.97 - 0.14 * stain),
         h: (seam || crack ? 0.15 : 0.5) + (fine - 0.5) * 0.25 * (1 - puddle) + (n - 0.5) * 0.1,
         rough: clamp01(0.88 - puddle * 0.78 + (fine - 0.5) * 0.08),
       };
@@ -589,4 +665,39 @@ export function clothTextures(size = 256): TexSet {
     },
     1.5,
   );
+}
+
+/**
+ * The beam pattern of a cheap torch, projected by the flashlight in Photoreal: a hot centre, the
+ * faint ring of the reflector, a dimmer spill and the smudges of a dirty lens. Values above 1 are
+ * allowed (half-float), so the centre can be brighter than the plain beam.
+ */
+export function flashlightCookie(size = 256): THREE.DataTexture {
+  const data = new Uint16Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5) / size - 0.5;
+      const dy = (y + 0.5) / size - 0.5;
+      const r = Math.hypot(dx, dy) * 2;
+      const a = Math.atan2(dy, dx);
+      const core = 0.75 * Math.exp(-((r / 0.17) ** 2));
+      const ring = 0.22 * Math.exp(-(((r - 0.36) / 0.045) ** 2)) + 0.1 * Math.exp(-(((r - 0.52) / 0.03) ** 2));
+      const spill = 0.62 * (1 - THREE.MathUtils.smoothstep(r, 0.3, 1.0));
+      const ripple = 0.035 * Math.sin(r * 70) * THREE.MathUtils.smoothstep(r, 0.12, 0.3) * (1 - THREE.MathUtils.smoothstep(r, 0.6, 0.9));
+      const smudge = (fbm((a / (Math.PI * 2) + 0.5) % 1, Math.min(0.999, r), 6, 3, 91) - 0.5) * 0.22 * THREE.MathUtils.smoothstep(r, 0.1, 0.5);
+      const v = r >= 1 ? 0 : Math.max(0, 0.42 + core + ring + spill + ripple + smudge) * (1 - THREE.MathUtils.smoothstep(r, 0.82, 1.0));
+      const h = THREE.DataUtils.toHalfFloat(v);
+      const k = (y * size + x) * 4;
+      data[k] = h;
+      data[k + 1] = THREE.DataUtils.toHalfFloat(v * 0.985);
+      data[k + 2] = THREE.DataUtils.toHalfFloat(v * 0.96);
+      data[k + 3] = THREE.DataUtils.toHalfFloat(1);
+    }
+  }
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.HalfFloatType);
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearFilter;
+  t.colorSpace = THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
 }

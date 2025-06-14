@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { WORLD } from '../config';
 import type { Maze } from './maze';
 import type { TexSet } from './textures';
+import { enhance } from '../render/surface';
 
 /** How one zone's walls and floor look. */
 export interface ZoneSurface {
@@ -15,6 +16,11 @@ export interface ZoneSurface {
   floorRep: number;
   floorColor: number;
   floorMetal: number;
+  /** Photoreal relief depth in metres for the wall and the floor. */
+  wallDepth: number;
+  floorDepth: number;
+  /** Share of the floor that is wet, 0..1 (Photoreal). */
+  floorWet: number;
 }
 
 /**
@@ -94,8 +100,8 @@ export function buildMazeMeshes(maze: Maze, surfaces: ZoneSurface[], zoneAt: (i:
     return g;
   };
 
-  const wallMats = surfaces.map(
-    (s) =>
+  const wallMats = surfaces.map((s) =>
+    enhance(
       new THREE.MeshStandardMaterial({
         map: s.wall.map,
         normalMap: s.wall.normalMap,
@@ -106,9 +112,12 @@ export function buildMazeMeshes(maze: Maze, surfaces: ZoneSurface[], zoneAt: (i:
         roughness: s.wallRough,
         metalness: 0,
       }),
+      { pomDepth: s.wallDepth, uvPerM: Math.max(1 / s.wallU, 1 / s.wallV), detail: 0.0009, freq: 26, streak: 0.3 },
+    ),
   );
   const walls = new THREE.Mesh(merged(pos, nrm, uv, col, idx), wallMats);
   walls.receiveShadow = true;
+  walls.castShadow = true; // so the lamp that casts shadows (Photoreal) does not shine through walls
   walls.name = 'walls';
   group.add(walls);
 
@@ -141,8 +150,8 @@ export function buildMazeMeshes(maze: Maze, surfaces: ZoneSurface[], zoneAt: (i:
       fi[zone].push(b, b + 2, b + 1, b, b + 3, b + 2);
     }
   }
-  const floorMats = surfaces.map(
-    (s) =>
+  const floorMats = surfaces.map((s) =>
+    enhance(
       new THREE.MeshStandardMaterial({
         map: s.floor.map,
         normalMap: s.floor.normalMap,
@@ -151,6 +160,8 @@ export function buildMazeMeshes(maze: Maze, surfaces: ZoneSurface[], zoneAt: (i:
         roughness: 1,
         metalness: s.floorMetal,
       }),
+      { pomDepth: s.floorDepth, uvPerM: 1 / s.floorRep, detail: 0.0007, freq: 30, wet: s.floorWet },
+    ),
   );
   const floor = new THREE.Mesh(merged(fp, fn, ft, null, fi), floorMats);
   floor.receiveShadow = true;
@@ -166,14 +177,14 @@ export function buildMazeMeshes(maze: Maze, surfaces: ZoneSurface[], zoneAt: (i:
   for (let k = 0; k < uvs.count; k++) uvs.setXY(k, (uvs.getX(k) * W) / 4, (uvs.getY(k) * D) / 4);
   const ceiling = new THREE.Mesh(
     geo,
-    new THREE.MeshStandardMaterial({
+    enhance(new THREE.MeshStandardMaterial({
       map: ceilingTex.map,
       normalMap: ceilingTex.normalMap,
       roughnessMap: ceilingTex.roughnessMap,
       color: 0xbdbdbd,
       roughness: 1,
       metalness: 0,
-    }),
+    }), { pomDepth: 0.008, uvPerM: 0.25, detail: 0.0008, freq: 22 }),
   );
   ceiling.receiveShadow = true;
   ceiling.name = 'ceiling';

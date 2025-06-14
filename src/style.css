@@ -143,6 +143,7 @@ kbd { font: 600 11px/1 var(--mono); padding: 4px 6px; border: 1px solid var(--li
 
 /* settings */
 .set { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--mute); }
+.set-note { margin: -4px 0 4px; font-size: 12px; line-height: 1.45; color: var(--mute); opacity: 0.8; min-height: 2.9em; }
 .set span { display: flex; justify-content: space-between; }
 .set output { color: var(--ink); font-family: var(--mono); }
 .set input[type='range'] { width: 100%; accent-color: var(--blood); min-height: 28px; }

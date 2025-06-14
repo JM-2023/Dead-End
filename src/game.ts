@@ -5,6 +5,7 @@ import { Monster, type MonsterCtx, type MonsterSound, type PlayerView } from './
 import { Player, type BlinkSpot } from './entities/player';
 import { Dust } from './render/dust';
 import { Post } from './render/post';
+import { applyProps, enhanceTree, isPhotoreal, setPhotoreal } from './render/surface';
 import { ViewModel, torchGeometry } from './render/viewmodel';
 import { RNG, randomSeed, seedFrom } from './rng';
 import { AudioSys, type Emitter } from './systems/audio';
@@ -12,7 +13,7 @@ import { Director } from './systems/director';
 import { Input } from './systems/input';
 import { TutorialRun, buildTutorial } from './tutorial';
 import { drawMap } from './ui/map';
-import { DEFAULT_SETTINGS, UI, loadJSON, saveJSON, type Settings } from './ui/ui';
+import { DEFAULT_SETTINGS, UI, loadJSON, migrateSettings, saveJSON, type Settings } from './ui/ui';
 import { CrtStatic, paintedText } from './world/decals';
 import { dressMaze, paintWall, type Animated, type DressOptions } from './world/dressing';
 import { Maze } from './world/maze';
@@ -50,7 +51,7 @@ export class Game {
   private input: Input;
   private audio = new AudioSys();
   private ui = new UI();
-  private settings: Settings = loadJSON('deadend.settings', DEFAULT_SETTINGS);
+  private settings: Settings = migrateSettings(loadJSON('deadend.settings', DEFAULT_SETTINGS));
   private records: Records = loadJSON('deadend.records', { deepest: { easy: 0, normal: 0, nightmare: 0 }, escapes: 0 });
   private difficulty: Difficulty = loadJSON('deadend.prefs', { difficulty: 'normal' as Difficulty }).difficulty;
   private tutorialDone: boolean = loadJSON('deadend.tutorial', { done: false }).done;
@@ -132,6 +133,16 @@ export class Game {
   private pool: { light: THREE.PointLight; lamp: Lamp | null; fade: number }[] = [];
   private poolT = 0;
   private viewmodel = new ViewModel();
+  private nextFrame = 0;
+  /** Photoreal: light thrown back into the corridor from wherever the beam lands. */
+  private bounce = new THREE.PointLight(0xd8c6ae, 0, 7, 2);
+  private beamDir = new THREE.Vector3(0, 0, -1);
+  /** The torch's beam pattern (Photoreal). */
+  private cookie = TX.flashlightCookie();
+  private lastDrawn = 0;
+  private perfSum = 0;
+  private perfN = 0;
+  private resScale = 1;
   private droppedTorch: THREE.Mesh;
   private handBob = new THREE.Vector2();
   private lastYaw = 0;
@@ -172,6 +183,8 @@ export class Game {
       this.pool.push({ light, lamp: null, fade: 0 });
     }
     this.scene.add(this.dust.points);
+    this.bounce.visible = false;
+    this.scene.add(this.bounce);
 
     // The torch lying on the floor once it has been knocked out of your hand.
     const metal = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.42, metalness: 0.75 });
@@ -214,9 +227,9 @@ export class Game {
     for (const set of [this.tex.wall, this.tex.floor, this.tex.ceiling, tileWall, concreteWall, tileFloor, plateFloor]) set.map.anisotropy = set.normalMap.anisotropy = aniso;
     // Zone 0: brick maintenance tunnels, 1: the old hospital ward, 2: raw industrial concrete.
     this.surfaces = [
-      { wall: this.tex.wall, wallU: 2, wallV: 2, wallColor: 0xffffff, wallNormal: 1.2, wallRough: 1, floor: this.tex.floor, floorRep: 4, floorColor: 0xffffff, floorMetal: 0 },
-      { wall: tileWall, wallU: 2, wallV: 3, wallColor: 0xffffff, wallNormal: 0.9, wallRough: 1, floor: tileFloor, floorRep: 2, floorColor: 0xffffff, floorMetal: 0 },
-      { wall: concreteWall, wallU: 2, wallV: 3, wallColor: 0xffffff, wallNormal: 1.1, wallRough: 1, floor: plateFloor, floorRep: 2, floorColor: 0xffffff, floorMetal: 0.55 },
+      { wall: this.tex.wall, wallU: 2, wallV: 2, wallColor: 0xffffff, wallNormal: 1.2, wallRough: 1, floor: this.tex.floor, floorRep: 4, floorColor: 0xffffff, floorMetal: 0, wallDepth: 0.022, floorDepth: 0.012, floorWet: 0.32 },
+      { wall: tileWall, wallU: 2, wallV: 3, wallColor: 0xffffff, wallNormal: 0.9, wallRough: 1, floor: tileFloor, floorRep: 2, floorColor: 0xffffff, floorMetal: 0, wallDepth: 0.006, floorDepth: 0.005, floorWet: 0.22 },
+      { wall: concreteWall, wallU: 2, wallV: 3, wallColor: 0xffffff, wallNormal: 1.1, wallRough: 1, floor: plateFloor, floorRep: 2, floorColor: 0xffffff, floorMetal: 0.55, wallDepth: 0.014, floorDepth: 0.004, floorWet: 0.18 },
     ];
     setGlowTexture(TX.glowTexture());
 
@@ -244,7 +257,22 @@ export class Game {
 
   // ================================================================ setup
 
+  /**
+   * Render resolution per quality level. Besides a cap on the device pixel ratio, each level has a
+   * pixel budget, so a big or very sharp screen does not multiply the GPU's work (and its heat).
+   */
+  private pixelRatio(): number {
+    const q = this.settings.quality;
+    const dpr = devicePixelRatio || 1;
+    const area = Math.max(1, innerWidth * innerHeight);
+    const budget = (px: number) => Math.sqrt(px / area);
+    const base =
+      q === 'photoreal' ? Math.min(dpr, 2, budget(2560 * 1440)) : q === 'normal' ? Math.min(dpr, 1.5, budget(1920 * 1080)) : Math.min(dpr, 1, budget(1280 * 720)) * 0.75;
+    return Math.max(0.5, base) * this.resScale;
+  }
+
   private resize() {
+    this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
@@ -254,18 +282,42 @@ export class Game {
 
   private applyQuality() {
     const q = this.settings.quality;
-    const dpr = devicePixelRatio || 1;
-    this.renderer.setPixelRatio(q === 'high' ? Math.min(dpr, 2) : q === 'medium' ? Math.min(dpr, 1.25) : Math.min(dpr, 1) * 0.75);
+    this.resScale = 1;
+    this.renderer.setPixelRatio(this.pixelRatio());
     const shadows = q !== 'low';
-    if (this.flashlight.castShadow !== shadows || this.renderer.shadowMap.enabled !== shadows) {
+    const photo = q === 'photoreal';
+    // Photoreal: the nearest lamp casts shadows too (the pool keeps it in slot 0).
+    const lampShadow = this.pool[0].light;
+    const cookie = photo ? this.cookie : null;
+    const recompile =
+      this.flashlight.castShadow !== shadows ||
+      this.renderer.shadowMap.enabled !== shadows ||
+      lampShadow.castShadow !== photo ||
+      isPhotoreal() !== photo ||
+      this.flashlight.map !== cookie ||
+      this.bounce.visible !== photo;
+    this.flashlight.map = cookie;
+    this.bounce.visible = photo;
+    setPhotoreal(photo);
+    if (recompile) {
       this.renderer.shadowMap.enabled = shadows;
       this.flashlight.castShadow = shadows;
+      lampShadow.castShadow = photo;
+      lampShadow.shadow.mapSize.set(512, 512);
+      lampShadow.shadow.bias = -0.002;
+      lampShadow.shadow.normalBias = 0.025;
+      lampShadow.shadow.camera.near = 0.06;
       this.scene.traverse((o) => {
-        const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-        if (m) m.needsUpdate = true;
+        const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (!mat) return;
+        for (const m of Array.isArray(mat) ? mat : [mat]) {
+          applyProps(m);
+          m.needsUpdate = true;
+        }
       });
     }
-    const size = q === 'high' ? 1024 : 512;
+    this.post.effects = photo;
+    const size = q === 'photoreal' ? 2048 : 1024;
     if (this.flashlight.shadow.mapSize.x !== size) {
       this.flashlight.shadow.mapSize.set(size, size);
       this.flashlight.shadow.map?.dispose();
@@ -311,6 +363,7 @@ export class Game {
           settingsFrom = this.state === 'paused' ? 'pause' : 'title';
           this.ui.openSettings({ ...this.settings }, (s) => {
             const qualityChanged = s.quality !== this.settings.quality;
+            if (s.fpsCap !== this.settings.fpsCap) this.nextFrame = 0;
             this.settings = { ...s };
             saveJSON('deadend.settings', this.settings);
             this.camera.fov = s.fov;
@@ -447,6 +500,7 @@ export class Game {
 
   private finishLevel() {
     this.lamps.push(this.door.lamp);
+    enhanceTree(this.world!, { detail: 0.0006, freq: 34 });
     this.scene.add(this.world!);
     this.playerField = new Field(this.maze);
     this.explored = new Uint8Array(this.maze.tw * this.maze.th);
@@ -849,7 +903,51 @@ export class Game {
 
   // ================================================================ frame
 
+  /**
+   * Frame pacing. Drawing faster than needed only heats the machine, so frames are capped
+   * (60 by default), menus and death screens draw at 30, and a paused game at 5.
+   */
+  private paced(ts: number): boolean {
+    const s = this.state;
+    const cap = s === 'paused' ? 5 : s === 'playing' || s === 'dying' ? this.settings.fpsCap : Math.min(this.settings.fpsCap || 60, 30);
+    if (cap <= 0) return true;
+    const interval = 1000 / cap;
+    if (ts < this.nextFrame - 1) return false;
+    this.nextFrame = Math.max(this.nextFrame + interval, ts);
+    return true;
+  }
+
+  /**
+   * Photoreal only: if frames keep arriving late, render at a lower resolution rather than
+   * letting the GPU run flat out; win it back slowly once there is headroom.
+   */
+  private adaptResolution(ts: number) {
+    const gap = ts - this.lastDrawn;
+    this.lastDrawn = ts;
+    if (this.settings.quality !== 'photoreal' || this.state !== 'playing' || gap > 250) {
+      this.perfSum = 0;
+      this.perfN = 0;
+      return;
+    }
+    this.perfSum += gap;
+    this.perfN++;
+    if (this.perfSum < 1500) return;
+    const avg = this.perfSum / this.perfN;
+    this.perfSum = 0;
+    this.perfN = 0;
+    const target = 1000 / (this.settings.fpsCap || 60);
+    let next = this.resScale;
+    if (avg > target * 1.12) next = Math.max(0.6, this.resScale - 0.1);
+    else if (avg < target * 1.03 && this.resScale < 1) next = Math.min(1, this.resScale + 0.05);
+    if (next !== this.resScale) {
+      this.resScale = next;
+      this.resize();
+    }
+  }
+
   private frame(ts: number) {
+    if (!this.paced(ts)) return;
+    this.adaptResolution(ts);
     this.timer.update(ts);
     const dt = Math.min(0.05, this.timer.getDelta());
     this.t += dt;
@@ -1099,6 +1197,11 @@ export class Game {
     this.iris += (irisWant - this.iris) * (1 - Math.exp(-(irisWant < this.iris ? 16 : 4) * dt));
     const on = p.flashlight && (p.alive || this.torchDropped);
     this.flashlight.intensity = !on ? 0 : this.torchDropped ? 9 * flick : 55 * flick * this.iris;
+    if (this.bounce.visible) {
+      // Halfway back along the beam, so it fills the surroundings rather than the spot itself.
+      this.bounce.position.copy(this.camera.position).addScaledVector(this.beamDir, near * 0.5);
+      this.bounce.intensity = this.torchDropped ? 0 : this.flashlight.intensity * 0.035 * (1 - THREE.MathUtils.smoothstep(near, 2, 12));
+    }
     // The hand: lit only by what the beam throws back, and by nothing at all when the torch is off.
     let dYaw = p.yaw - this.lastYaw;
     dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
@@ -1179,6 +1282,7 @@ export class Game {
     const dx = p.lookX * cp;
     const dz = p.lookZ * cp;
     const dy = Math.sin(p.pitch) - 0.03; // positive pitch looks up
+    this.beamDir.set(dx, dy, dz).normalize();
     let d = 8;
     if (dy < -0.01) d = Math.min(d, cam.y / -dy);
     if (dy > 0.01) d = Math.min(d, (WORLD.height - cam.y) / dy);
@@ -1373,7 +1477,17 @@ export class Game {
           free.fade = 0;
         }
       }
+      // Slot 0's light is the one that casts shadows in Photoreal: give it the nearest lamp.
+      const near = this.pool.find((s) => s.lamp === ranked[0]);
+      const first = this.pool[0];
+      if (near && near !== first) {
+        [near.lamp, first.lamp] = [first.lamp, near.lamp];
+        [near.fade, first.fade] = [first.fade, near.fade];
+      }
     }
+    // Skip the six-sided shadow render when that light has nothing to show.
+    const shadowSlot = this.pool[0];
+    shadowSlot.light.shadow.autoUpdate = !!shadowSlot.lamp && shadowSlot.light.intensity > 0.05;
     for (const slot of this.pool) {
       const l = slot.lamp;
       if (!l) {

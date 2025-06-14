@@ -168,7 +168,11 @@
     <label class="set"><span>Field of view <output data-out="fov"></output></span><input type="range" min="60" max="100" step="1" data-set="fov" /></label>
     <label class="set"><span>Volume <output data-out="volume"></output></span><input type="range" min="0" max="1" step="0.01" data-set="volume" /></label>
     <label class="set"><span>Graphics</span>
-      <select data-set="quality"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+      <select data-set="quality"><option value="low">Low</option><option value="normal">Normal</option><option value="photoreal">Photoreal</option></select>
+    </label>
+    <p class="set-note" data-quality-note></p>
+    <label class="set"><span>Frame rate limit</span>
+      <select data-set="fpsCap" data-num><option value="30">30 fps (coolest)</option><option value="60">60 fps</option><option value="0">Unlimited (runs hot)</option></select>
     </label>
     <label class="check"><input type="checkbox" data-set="headBob" /> Head bob</label>
     <label class="check"><input type="checkbox" data-set="invertY" /> Invert vertical look</label>

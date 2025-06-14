@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { enhance } from '../render/surface';
 import { carve, ellipsoid, meshSDF, noise3, roundCone, type Prim, type V3 } from '../render/sdf';
 import { glowSprite } from '../world/props';
 
@@ -283,7 +284,16 @@ export class CreatureModel {
   constructor() {
     const { body } = sculpt();
     // Clammy rather than glossy: a soft sheen, no hard highlights.
-    this.skin = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.58, metalness: 0, specularIntensity: 0.4, emissive: 0x000000 });
+    this.skin = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.58, metalness: 0, specularIntensity: 0.4, emissive: 0x000000, sheenColor: new THREE.Color(0x6a2216), sheenRoughness: 0.5 });
+    // Photoreal: wrinkled, blotched skin with a faint damp film and a blood-red sheen where light grazes it.
+    enhance(this.skin, {
+      object: true,
+      wrinkle: true,
+      detail: 0.0024,
+      freq: 34,
+      photo: { clearcoat: 0.1, clearcoatRoughness: 0.55, sheen: 0.45 },
+      base: { clearcoat: 0, clearcoatRoughness: 0, sheen: 0 },
+    });
     const W = bindMatrices();
     for (let i = 0; i < RIG.length; i++) {
       const b = new THREE.Bone();
