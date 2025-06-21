@@ -159,6 +159,11 @@ export interface MeshOptions {
   color?: (x: number, y: number, z: number, bone: number, ao: number, out: THREE.Color) => void;
   /** How quickly skin weights fall off with distance from a bone's shapes (metres). */
   softness?: number;
+  /**
+   * Only mesh inside this box (model space). The mesh is left open where the box cuts it, so two
+   * meshes of the same shapes at different resolutions can overlap and hide each other's edges.
+   */
+  clip?: { min?: V3; max?: V3 };
 }
 
 const smin = (a: number, b: number, k: number) => {
@@ -179,6 +184,10 @@ export function meshSDF(prims: Prim[], opt: MeshOptions): THREE.BufferGeometry {
       lo[a] = Math.min(lo[a], p.min[a] - p.k - pad);
       hi[a] = Math.max(hi[a], p.max[a] + p.k + pad);
     }
+  }
+  for (let a = 0; a < 3; a++) {
+    if (opt.clip?.min) lo[a] = Math.max(lo[a], opt.clip.min[a]);
+    if (opt.clip?.max) hi[a] = Math.min(hi[a], opt.clip.max[a]);
   }
   const nx = Math.ceil((hi[0] - lo[0]) / h) + 1;
   const ny = Math.ceil((hi[1] - lo[1]) / h) + 1;

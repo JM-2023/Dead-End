@@ -35,6 +35,18 @@ const B = {
   hipR: 19, kneeR: 20, ankleR: 21,
 } as const;
 
+/** The jaw's hinge, in the head bone's frame (just in front of the ear). */
+const JAW: V3 = [0, -0.004, 0.008];
+
+/** The dental arch: how far forward the teeth sit at a given sideways offset (head frame). */
+const archZ = (x: number) => 0.093 - 0.046 * (x / 0.031) ** 2;
+
+/** Hinged at the ear, the jaw cannot swing as far before the chin meets the throat. */
+const JAW_REACH = 0.62;
+
+/** A point given in the head's frame, in the jaw's frame (the jaw is not turned at rest). */
+const jl0 = (p: V3): V3 => [p[0] - JAW[0], p[1] - JAW[1], p[2] - JAW[2]];
+
 /** [parent, position, rotation z] of each bone in the bind pose. */
 const RIG: [number, V3, number][] = [
   [-1, [0, 0, 0], 0], // root
@@ -44,7 +56,7 @@ const RIG: [number, V3, number][] = [
   [B.chest, [0, 0, 0], 0], // ribs (breathing)
   [B.chest, [0, 0.42, 0.02], 0], // neck
   [B.neck, [0, 0.17, 0.02], 0], // head
-  [B.head, [0, -0.035, 0.03], 0], // jaw
+  [B.head, JAW, 0], // jaw, hinged near the ear
   [B.chest, [-0.19, 0.35, -0.02], -0.32], // shoulder L
   [B.shoulderL, [0, -0.6, 0], 0],
   [B.elbowL, [0, -0.64, 0], 0],
@@ -74,6 +86,7 @@ function bindMatrices(): THREE.Matrix4[] {
 
 interface Sculpt {
   body: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
 }
 
 let sculpted: Sculpt | null = null;
@@ -141,22 +154,66 @@ function sculpt(): Sculpt {
   for (const s of [-1, 1]) cone(B.neck, [s * 0.035, 0.15, -0.012], [s * 0.012, -0.02, 0.048], 0.011, 0.012, 0.014);
   ell(B.neck, [0, 0.06, 0.038], [0.013, 0.02, 0.012], 0.012);
 
-  // ---- skull: skin pulled tight over bone. Deep sockets, a nasal hole, hollow cheeks under sharp
-  // cheekbones, and a lipless mouth that runs almost to the jaw hinge.
-  ell(B.head, [0, 0.1, -0.012], [0.077, 0.1, 0.11], 0.04);
-  ell(B.head, [0, 0.083, 0.068], [0.068, 0.05, 0.062], 0.03);
-  cone(B.head, [-0.046, 0.088, 0.118], [0.046, 0.088, 0.118], 0.013, 0.013, 0.02);
-  ell(B.head, [0, 0.005, 0.098], [0.04, 0.036, 0.052], 0.03);
+  // ---- skull: skin shrunk onto bone, built like a real skull (all in the head bone's frame, metres).
+  // Cranium with hollow temples, a brow ridge over deep orbits, a rotted-away nose, cheekbones over
+  // sunken cheeks, and a jaw hinged at the ear. There are no lips: the gums and long teeth show.
+  const H = B.head;
+  const jl = (p: V3): V3 => [p[0] - JAW[0], p[1] - JAW[1], p[2] - JAW[2]];
+  const jaw = (c: V3, r: V3, k: number, rot: V3 = [0, 0, 0]) => ell(B.jaw, jl(c), r, k, rot);
+  // The big masses first, blended wide so the head reads as one surface: cranium, face, jaw.
+  ell(H, [0, 0.084, -0.028], [0.066, 0.074, 0.1], 0.03); // vault
+  ell(H, [0, 0.05, -0.07], [0.055, 0.05, 0.048], 0.03); // occiput
+  ell(H, [0, -0.005, -0.02], [0.04, 0.03, 0.04], 0.03); // skull base, into the neck
+  ell(H, [0, 0.034, 0.03], [0.058, 0.068, 0.065], 0.045); // face, merging back into the skull
+  jaw([0, -0.056, 0.048], [0.027, 0.018, 0.031], 0.026); // floor of the mouth and the front of the jaw
+  // The mandible: from the chin along the jawline to the angle, then straight up to the hinge.
+  const mand: V3[] = [
+    [0.012, -0.071, 0.079],
+    [0.034, -0.065, 0.046],
+    [0.04, -0.058, 0.01],
+    [0.045, -0.012, 0.002],
+  ];
+  for (const s of [-1, 1])
+    for (let i = 0; i < mand.length - 1; i++) {
+      const a = mand[i];
+      const b = mand[i + 1];
+      cone(B.jaw, jl([s * a[0], a[1], a[2]]), jl([s * b[0], b[1], b[2]]), 0.008, 0.0075, 0.016);
+    }
+  jaw([0, -0.074, 0.076], [0.014, 0.01, 0.009], 0.018); // point of the chin
+  // Bone showing through: brow ridge, cheekbones and the arches running back to the ears.
+  for (const s of [-1, 1]) ell(H, [s * 0.026, 0.056, 0.083], [0.028, 0.0105, 0.013], 0.022, [0, s * 0.42, s * 0.08]);
   for (const s of [-1, 1]) {
-    ell(B.head, [s * 0.055, 0.046, 0.088], [0.02, 0.013, 0.046], 0.018, [0, s * 0.35, 0]);
-    hole(B.head, [s * 0.056, 0.002, 0.086], [0.017, 0.024, 0.03], 0.02);
-    hole(B.head, [s * 0.031, 0.06, 0.126], [0.022, 0.019, 0.033], 0.01);
+    ell(H, [s * 0.044, 0.016, 0.066], [0.016, 0.011, 0.016], 0.028, [0, s * 0.5, 0]);
+    ell(H, [s * 0.055, 0.013, 0.036], [0.0055, 0.006, 0.026], 0.026);
   }
-  hole(B.head, [0, 0.026, 0.14], [0.011, 0.018, 0.02], 0.006);
-  ell(B.jaw, [0, -0.025, 0.07], [0.045, 0.019, 0.072], 0.022);
-  ell(B.jaw, [0, -0.028, 0.13], [0.02, 0.017, 0.017], 0.018);
-  for (const s of [-1, 1]) ell(B.jaw, [s * 0.048, -0.01, 0.0], [0.016, 0.028, 0.026], 0.02);
-  hole(B.head, [0, -0.033, 0.11], [0.056, 0.0075, 0.07], 0.006);
+  for (let t = -1; t <= 1.001; t += 0.25) ell(H, [0.031 * t, -0.018, archZ(0.031 * t)], [0.0105, 0.011, 0.0085], 0.015); // upper gum ridge
+  for (let t = -1; t <= 1.001; t += 0.25) jaw([0.029 * t, -0.052, archZ(0.029 * t) - 0.009], [0.009, 0.011, 0.0075], 0.015); // lower gum ridge
+  ell(H, [0, 0.042, 0.091], [0.0062, 0.015, 0.005], 0.016); // nasal bridge
+  // The cheek wall, stretched from the upper gum back towards the jaw, so the mouth stays closed at the sides.
+  for (const s of [-1, 1]) ell(H, [s * 0.04, -0.03, 0.036], [0.011, 0.02, 0.024], 0.026);
+  // Starved hollows: temples, cheeks, and the groove under the lower teeth.
+  for (const s of [-1, 1]) {
+    hole(H, [s * 0.07, 0.058, 0.032], [0.008, 0.022, 0.024], 0.034);
+    hole(H, [s * 0.066, -0.018, 0.046], [0.006, 0.02, 0.02], 0.03);
+  }
+  // Shrivelled ears.
+  for (const s of [-1, 1]) {
+    ell(H, [s * 0.063, 0.015, -0.008], [0.0055, 0.017, 0.011], 0.012, [0, 0, s * 0.15]);
+    hole(H, [s * 0.068, 0.011, -0.006], [0.004, 0.005, 0.004], 0.004);
+  }
+  // Orbits, deep enough to hold shadow, and the bare nasal cavity where the nose has rotted away.
+  for (const s of [-1, 1]) hole(H, [s * 0.03, 0.033, 0.088], [0.017, 0.0145, 0.024], 0.01, [0.1, s * 0.2, -s * 0.1]);
+  hole(H, [0, 0.013, 0.094], [0.0055, 0.012, 0.02], 0.006); // the nasal aperture: narrow at the top,
+  hole(H, [0, -0.001, 0.096], [0.0105, 0.0095, 0.02], 0.006); // wide at the bottom
+  // Mouth: a dark cavity behind a slot that follows the dental arch and tears a little into the cheeks.
+  hole(H, [0, -0.035, 0.05], [0.022, 0.013, 0.032], 0.01);
+  for (let t = -0.875; t <= 0.876; t += 0.125) hole(H, [0.032 * t, -0.035, archZ(0.032 * t) + 0.004], [0.0075, 0.0085, 0.018], 0.004);
+  for (const s of [-1, 1]) hole(H, [s * 0.031, -0.035, 0.064], [0.005, 0.0036, 0.007], 0.004, [0, s * 0.8, 0]);
+  // Heavy lids: the eye shows only as a wet slit.
+  for (const s of [-1, 1]) {
+    ell(H, [s * 0.03, 0.0385, 0.073], [0.0125, 0.0058, 0.0088], 0.004, [0.35, 0, 0]);
+    ell(H, [s * 0.03, 0.0245, 0.071], [0.012, 0.0042, 0.008], 0.004, [-0.3, 0, 0]);
+  }
 
   // ---- arms and hands
   for (const s of [-1, 1]) {
@@ -209,50 +266,154 @@ function sculpt(): Sculpt {
   const vein = new THREE.Color(0.06, 0.055, 0.075);
   const bruise = new THREE.Color(0.07, 0.055, 0.06);
   const grime = new THREE.Color(0.035, 0.028, 0.02);
-  const socket = new THREE.Color(0.012, 0.008, 0.008);
+  const socket = new THREE.Color(0.014, 0.009, 0.009);
+  const gum = new THREE.Color(0.045, 0.011, 0.01);
+  const throat = new THREE.Color(0.012, 0.004, 0.004);
   const head = new THREE.Vector3().setFromMatrixPosition(W[B.head]);
   const HEAD_Y = head.y;
   const HEAD_Z = head.z;
+  const color = (x: number, y: number, z: number, bone: number, ao: number, out: THREE.Color) => {
+    const m = noise3(x * 9, y * 9, z * 9) * 0.5 + noise3(x * 31, y * 31, z * 31) * 0.25;
+    tone.setRGB(0.118 + m * 0.03, 0.108 + m * 0.026, 0.094 + m * 0.02);
+    const vv = Math.abs(noise3(x * 22 + 7, y * 14, z * 22));
+    if (vv < 0.06) tone.lerp(vein, (1 - vv / 0.06) * 0.55);
+    // Bruise-like blotches and grime that gets worse toward the feet.
+    const blot = noise3(x * 4.5 + 3, y * 4.5, z * 4.5);
+    if (blot > 0.25) tone.lerp(bruise, Math.min(1, (blot - 0.25) * 2.2) * 0.6);
+    tone.lerp(grime, (1 - THREE.MathUtils.smoothstep(y, 0.05, 0.75)) * 0.55);
+    if (bone === B.fingersL || bone === B.fingersR) tone.lerp(dead, 0.75);
+    else if (bone === B.wristL || bone === B.wristR) tone.lerp(dead, 0.45);
+    else if (bone === B.ankleL || bone === B.ankleR) tone.lerp(dead, 0.5);
+    if (bone === B.head || bone === B.jaw) {
+      const hx = x;
+      const hy = y - HEAD_Y;
+      const hz = z - HEAD_Z;
+      // Bruised hollows around the eyes, deepest inside the orbits.
+      for (const sx of [-1, 1]) {
+        const d = Math.hypot((hx - sx * 0.03) / 1.15, (hy - 0.032) / 1.05, (hz - 0.074) / 1.5);
+        tone.lerp(socket, (1 - THREE.MathUtils.smoothstep(d, 0.008, 0.03)) * 0.85);
+      }
+      // The nasal cavity goes dark a little way in.
+      const nd = Math.hypot(hx / 0.012, (hy - 0.005) / 0.018);
+      if (nd < 1.4) tone.lerp(throat, (1 - THREE.MathUtils.smoothstep(nd, 0.55, 1.4)) * (1 - THREE.MathUtils.smoothstep(hz, 0.086, 0.099)) * 0.92);
+      // Gums where the lips should be, and a dark throat behind them.
+      if (Math.abs(hx) < 0.045 && hy < -0.01 && hy > -0.06) {
+        const ax = Math.abs(hx);
+        const front = archZ(Math.min(0.031, ax)) - (ax > 0.031 ? (ax - 0.031) * 1.6 : 0);
+        const edge = Math.abs(hy + 0.035) - 0.0085;
+        const sides = 1 - THREE.MathUtils.smoothstep(ax, 0.03, 0.038);
+        tone.lerp(gum, (1 - THREE.MathUtils.smoothstep(edge, -0.001, 0.0035)) * (1 - THREE.MathUtils.smoothstep(hz, front + 0.004, front + 0.012)) * 0.85 * sides);
+        const inside = 1 - THREE.MathUtils.smoothstep(hz, front - 0.016, front - 0.004);
+        tone.lerp(throat, inside * (1 - THREE.MathUtils.smoothstep(edge, 0.004, 0.014)));
+      }
+      // Skin over bone (brow, cheekbones, chin) is a little paler and drier.
+      const bony = Math.max(0, 1 - Math.hypot(hx * 0.35, hy - 0.056, hz - 0.088) / 0.018) + Math.max(0, 1 - Math.hypot(Math.abs(hx) - 0.05, hy - 0.018, hz - 0.07) / 0.016);
+      tone.multiplyScalar(1 + Math.min(1, bony) * 0.18);
+    }
+    tone.multiplyScalar(0.35 + 0.65 * ao ** 1.4);
+    out.copy(tone);
+  };
+  // Fine pores, loose folds, and long creases where the skin is stretched over bone.
+  const skinDetail = (x: number, y: number, z: number) =>
+    noise3(x * 22, y * 28, z * 22) * 0.0035 - (1 - Math.abs(noise3(x * 40, y * 9, z * 40))) ** 6 * 0.0028;
+  // The head gets its own, much finer mesh. The two overlap in the middle of the neck: there the
+  // body shrinks by a hair, so the finer neck covers it and neither open edge can be seen.
+  const neckY = new THREE.Vector3().setFromMatrixPosition(W[B.neck]).y;
+  const cutY = neckY + 0.085;
+  const overlap = 0.016;
   const body = meshSDF(prims, {
     cell: 0.0095,
     softness: 0.018,
-    // Fine pores, loose folds, and long creases where the skin is stretched over bone.
-    detail: (x, y, z) =>
-      noise3(x * 85, y * 85, z * 85) * 0.0016 +
-      noise3(x * 22, y * 28, z * 22) * 0.0035 -
-      (1 - Math.abs(noise3(x * 40, y * 9, z * 40))) ** 6 * 0.0028,
-    color: (x, y, z, bone, ao, out) => {
-      const m = noise3(x * 9, y * 9, z * 9) * 0.5 + noise3(x * 31, y * 31, z * 31) * 0.25;
-      tone.setRGB(0.118 + m * 0.03, 0.108 + m * 0.026, 0.094 + m * 0.02);
-      const vv = Math.abs(noise3(x * 22 + 7, y * 14, z * 22));
-      if (vv < 0.06) tone.lerp(vein, (1 - vv / 0.06) * 0.55);
-      // Bruise-like blotches and grime that gets worse toward the feet.
-      const blot = noise3(x * 4.5 + 3, y * 4.5, z * 4.5);
-      if (blot > 0.25) tone.lerp(bruise, Math.min(1, (blot - 0.25) * 2.2) * 0.6);
-      tone.lerp(grime, (1 - THREE.MathUtils.smoothstep(y, 0.05, 0.75)) * 0.55);
-      if (bone === B.fingersL || bone === B.fingersR) tone.lerp(dead, 0.75);
-      else if (bone === B.wristL || bone === B.wristR) tone.lerp(dead, 0.45);
-      else if (bone === B.ankleL || bone === B.ankleR) tone.lerp(dead, 0.5);
-      else if (bone === B.jaw) tone.lerp(dead, 0.2);
-      if (bone === B.head || bone === B.jaw) {
-        // Sunken, bruised-black sockets and a dark, wet mouth line: the face reads as a skull.
-        const hx = x;
-        const hy = y - HEAD_Y;
-        const hz = z - HEAD_Z;
-        for (const sx of [-1, 1]) {
-          const d = Math.hypot((hx - sx * 0.031) / 1.1, hy - 0.058, (hz - 0.118) / 1.4);
-          tone.lerp(socket, (1 - THREE.MathUtils.smoothstep(d, 0.012, 0.036)) * 0.92);
-        }
-        const dm = Math.hypot(hx / 2.6, (hy + 0.033) * 1.6, (hz - 0.13) / 1.6);
-        tone.lerp(socket, (1 - THREE.MathUtils.smoothstep(dm, 0.006, 0.026)) * 0.8);
-      }
-      tone.multiplyScalar(0.35 + 0.65 * ao ** 1.4);
-      out.copy(tone);
+    clip: { max: [9, cutY + overlap, 9] },
+    detail: (x, y, z) => skinDetail(x, y, z) + noise3(x * 85, y * 85, z * 85) * 0.0016 + 0.0018 * THREE.MathUtils.smoothstep(y, cutY - overlap, cutY),
+    color,
+  });
+  const headGeo = meshSDF(prims, {
+    cell: 0.0026,
+    softness: 0.01,
+    clip: { min: [-0.12, cutY - overlap, -0.2], max: [0.12, 9, 0.25] },
+    detail: (x, y, z) => {
+      const face = THREE.MathUtils.smoothstep(y, cutY, cutY + 0.04);
+      const hy = y - HEAD_Y;
+      const hz = z - HEAD_Z;
+      // Pores, and a few deep horizontal creases across the forehead.
+      const pores = noise3(x * 260, y * 260, z * 260) * 0.0004 + noise3(x * 85, y * 85, z * 85) * 0.0007;
+      // A few fine creases across the middle of the forehead.
+      const fore = hz > 0.05 && hy > 0.065 && hy < 0.115 ? (1 - THREE.MathUtils.smoothstep(Math.abs(x), 0.02, 0.04)) : 0;
+      const brow = fore > 0 ? (1 - Math.abs(Math.sin(hy * 560 + noise3(x * 40, 0, z * 40) * 1.5))) ** 10 * 0.0006 * fore : 0;
+      // Stretched over bone, the face is smoother than the body.
+      return skinDetail(x, y, z) * (1 - 0.6 * face) + noise3(x * 85, y * 85, z * 85) * 0.0016 * (1 - face) + (pores + brow) * face;
     },
+    color,
   });
   body.userData.shared = true;
-  sculpted = { body };
+  headGeo.userData.shared = true;
+  sculpted = { body, head: headGeo };
   return sculpted;
+}
+
+/**
+ * One tooth, root at the origin and tip at y = -1, to be scaled per tooth: a narrow neck, a
+ * crown that swells and then tapers to a worn point, dark at the root and yellowed at the tip.
+ */
+function teeth(): { geo: THREE.BufferGeometry; mat: THREE.Material } {
+  const prof: [number, number][] = [
+    [0.0, -1],
+    [0.18, -0.95],
+    [0.46, -0.8],
+    [0.72, -0.56],
+    [0.78, -0.4],
+    [0.62, -0.2],
+    [0.5, 0],
+    [0.36, 0.25],
+  ];
+  const geo = new THREE.LatheGeometry(
+    prof.map(([r, y]) => new THREE.Vector2(r, y)),
+    9,
+  );
+  const pos = geo.getAttribute('position');
+  const col = new Float32Array(pos.count * 3);
+  const tip = new THREE.Color(0x8a7f66);
+  const mid = new THREE.Color(0x6b5a40);
+  const root = new THREE.Color(0x2e1f12);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < -0.5) c.copy(mid).lerp(tip, (-0.5 - y) / 0.5);
+    else c.copy(mid).lerp(root, THREE.MathUtils.smoothstep(y, -0.45, 0.05));
+    col[i * 3] = c.r;
+    col[i * 3 + 1] = c.g;
+    col[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  return { geo, mat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34 }) };
+}
+
+/** A unit eyeball looking along +z: a cataract-clouded pupil and iris, yellowed, veined white. */
+function eyeball(): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(1, 24, 16);
+  const pos = geo.getAttribute('position');
+  const col = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+  const white = new THREE.Color(0x8c8270);
+  const veined = new THREE.Color(0x7a4a40);
+  const iris = new THREE.Color(0x4c4a44);
+  const ring = new THREE.Color(0x1c1a18);
+  const milk = new THREE.Color(0x6f747a);
+  for (let i = 0; i < pos.count; i++) {
+    const z = pos.getZ(i);
+    const a = Math.atan2(pos.getY(i), pos.getX(i));
+    if (z > 0.955) c.copy(milk);
+    else if (z > 0.86) c.copy(iris).lerp(milk, (z - 0.86) / 0.095 * 0.5 + Math.sin(a * 23) * 0.08);
+    else if (z > 0.83) c.copy(ring);
+    else c.copy(white).lerp(veined, THREE.MathUtils.smoothstep(z, 0.6, 0.0) * (0.55 + 0.45 * Math.sin(a * 9) ** 2));
+    col[i * 3] = c.r;
+    col[i * 3 + 1] = c.g;
+    col[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return geo;
 }
 
 /** Build the creature mesh ahead of time (it takes a moment). */
@@ -282,7 +443,7 @@ export class CreatureModel {
   onStep: (loud: number) => void = () => {};
 
   constructor() {
-    const { body } = sculpt();
+    const { body, head } = sculpt();
     // Clammy rather than glossy: a soft sheen, no hard highlights.
     this.skin = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.58, metalness: 0, specularIntensity: 0.4, emissive: 0x000000, sheenColor: new THREE.Color(0x6a2216), sheenRoughness: 0.5 });
     // Photoreal: wrinkled, blotched skin with a faint damp film and a blood-red sheen where light grazes it.
@@ -308,13 +469,16 @@ export class CreatureModel {
     this.mesh.bind(new THREE.Skeleton(this.bones, W.map((m) => m.clone().invert())));
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
+    // The head is a separate, finer mesh on the same skeleton.
+    const headMesh = new THREE.SkinnedMesh(head, this.skin);
+    headMesh.bind(this.mesh.skeleton, this.mesh.bindMatrix);
+    headMesh.castShadow = true;
+    headMesh.frustumCulled = false;
     this.root.add(this.inner);
-    this.inner.add(this.mesh);
+    this.inner.add(this.mesh, headMesh);
 
-    // ---- teeth, claws, mouth and eyes ride on the bones
-    const tooth = new THREE.MeshStandardMaterial({ color: 0x6e6046, roughness: 0.38 });
+    // ---- teeth, claws, tongue and eyes ride on the bones
     const nail = new THREE.MeshStandardMaterial({ color: 0x17120f, roughness: 0.35 });
-    const gum = new THREE.MeshStandardMaterial({ color: 0x1a0606, roughness: 0.25 });
     // Base at the origin, point at +y (a negative y scale points it down).
     const fang = new THREE.ConeGeometry(1, 1, 6);
     fang.translate(0, 0.5, 0);
@@ -328,20 +492,37 @@ export class CreatureModel {
       this.parts.push(m);
       return m;
     };
-    add(B.head, new THREE.SphereGeometry(1, 12, 8), gum, [0, -0.042, 0.06], [0.034, 0.016, 0.05]);
-    // Rows of long, uneven needle teeth, like something from the deep sea.
+    // Long teeth, bared to the roots by receding gums: crowded, uneven, filed to points, a few
+    // broken or missing, stained brown toward the gum.
+    const { geo: toothGeo, mat: toothMat } = teeth();
     let seed = 7;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 15; i++) {
-      const a = (i / 14 - 0.5) * 2.5;
-      const len = 0.018 + rnd() * 0.016 + Math.cos(a) * 0.006;
-      add(B.head, fang, tooth, [Math.sin(a) * 0.035, -0.026, 0.13 - (1 - Math.cos(a)) * 0.05], [0.0027, -len, 0.0027], [-0.2 + (rnd() - 0.5) * 0.3, 0, (rnd() - 0.5) * 0.3]);
-    }
-    for (let i = 0; i < 13; i++) {
-      const a = (i / 12 - 0.5) * 2.3;
-      const len = 0.015 + rnd() * 0.014 + Math.cos(a) * 0.005;
-      add(B.jaw, fang, tooth, [Math.sin(a) * 0.031, -0.014, 0.12 - (1 - Math.cos(a)) * 0.048], [0.0025, len, 0.0025], [0.2 + (rnd() - 0.5) * 0.3, 0, (rnd() - 0.5) * 0.3]);
-    }
+    const row = (upper: boolean) => {
+      const n = upper ? 14 : 13;
+      for (let i = 0; i < n; i++) {
+        const t = ((i / (n - 1)) * 2 - 1) * 0.88;
+        if (rnd() < 0.07) continue; // missing
+        const x = (upper ? 0.03 : 0.0275) * t;
+        const z = archZ(x / (upper ? 1 : 0.94)) + (upper ? 0.003 : 0.0005);
+        const front = Math.abs(t) < 0.3;
+        const canine = Math.abs(Math.abs(t) - 0.42) < 0.12;
+        const w = front ? 0.0062 : canine ? 0.0058 : 0.0072;
+        const th = front ? 0.0042 : canine ? 0.0056 : 0.0068;
+        let len = (front ? 0.019 : canine ? 0.024 : 0.015) * (0.75 + rnd() * 0.45);
+        if (rnd() < 0.12) len *= 0.55; // broken
+        // Face outward from the arch, tips flared forward a little, each one a bit crooked.
+        const yaw = Math.atan2(0.092 * t, 0.031);
+        const tilt = (upper ? -1 : 1) * (0.18 + rnd() * 0.12);
+        const m = upper
+          ? add(B.head, toothGeo, toothMat, [x, -0.021, z], [w, len, th], [tilt, yaw + (rnd() - 0.5) * 0.4, (rnd() - 0.5) * 0.25])
+          : add(B.jaw, toothGeo, toothMat, jl0([x, -0.049, z - 0.006]), [w, -len * 0.92, th], [tilt, yaw + (rnd() - 0.5) * 0.4, (rnd() - 0.5) * 0.25]);
+        m.rotation.order = 'YXZ'; // flare along the tooth's own outward direction
+      }
+    };
+    row(true);
+    row(false);
+    const tongue = new THREE.MeshStandardMaterial({ color: 0x1c0807, roughness: 0.62, envMapIntensity: 0.25 });
+    add(B.jaw, new THREE.SphereGeometry(1, 14, 10), tongue, jl0([0, -0.047, 0.056]), [0.016, 0.0065, 0.027]);
     for (const s of [-1, 1]) {
       const fi = s < 0 ? B.fingersL : B.fingersR;
       for (let f = 0; f < 4; f++) {
@@ -351,13 +532,14 @@ export class CreatureModel {
       const an = s < 0 ? B.ankleL : B.ankleR;
       for (let t = 0; t < 4; t++) add(an, fang, nail, [(t - 1.5) * 0.028, -0.064, 0.212], [0.006, 0.03, 0.006], [1.75, 0, 0]);
     }
-    // Milky, wet eyes; they only really shine at a distance (see the glow sprites).
-    this.eyeMat = new THREE.MeshStandardMaterial({ color: 0x1e1b18, roughness: 0.04, emissive: 0xffe9b0, emissiveIntensity: 0.35 });
+    // Clouded, wet eyes sunk deep under the lids; they only shine at a distance (see the glow sprites).
+    this.eyeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.05, emissive: 0xffe9b0, emissiveIntensity: 0.35 });
+    const eyeGeo = eyeball();
     for (const s of [-1, 1]) {
-      const eye = add(B.head, new THREE.SphereGeometry(1, 12, 10), this.eyeMat, [s * 0.031, 0.058, 0.108], [0.0068, 0.0068, 0.0068]);
+      const eye = add(B.head, eyeGeo, this.eyeMat, [s * 0.03, 0.032, 0.068], [0.0098, 0.0098, 0.0098], [0, s * 0.15, 0]);
       eye.castShadow = false;
       const glow = glowSprite(0xffd9a0, 0.08, 0.8);
-      glow.position.set(s * 0.031, 0.058, 0.135);
+      glow.position.set(s * 0.03, 0.032, 0.09);
       this.bones[B.head].add(glow);
       this.eyeGlow.push(glow);
     }
@@ -487,7 +669,7 @@ export class CreatureModel {
     bn[B.head].rotation.z = this.headNoise.x * 0.4 * live;
     const chatter = a.agitation > 0.5 ? Math.max(0, Math.sin(t * 30)) * 0.12 : 0;
     const jawOpen = 0.06 + a.agitation * 0.15 + roar * 0.9 + attack * (strike < 0 ? 0.5 : 1.0) + chatter + sniff * 0.08;
-    bn[B.jaw].rotation.x = Math.min(1.0, jawOpen) * live;
+    bn[B.jaw].rotation.x = Math.min(1.0, jawOpen) * live * JAW_REACH;
 
     // ---- feeding: down on its haunches over the body, face low, pulling and tearing
     const feed = this.w.feed;
@@ -518,7 +700,7 @@ export class CreatureModel {
       L(B.neck, 0.05 + dig * 0.25 - jerk * 0.55);
       L(B.head, 0.15 + dig * 0.15 - jerk * 0.5);
       bn[B.head].rotation.z = THREE.MathUtils.lerp(bn[B.head].rotation.z, (side ? 1 : -1) * jerk * 0.35, feed);
-      bn[B.jaw].rotation.x = THREE.MathUtils.lerp(bn[B.jaw].rotation.x, 0.25 + dig * 0.55 + jerk * 0.15, feed);
+      bn[B.jaw].rotation.x = THREE.MathUtils.lerp(bn[B.jaw].rotation.x, (0.25 + dig * 0.55 + jerk * 0.15) * JAW_REACH, feed);
     }
 
     // ---- shiver when frozen, tremble when roaring
@@ -529,7 +711,7 @@ export class CreatureModel {
     // ---- eyes: a pinprick of eyeshine far away, real eyes up close
     this.eyeMat.emissive.copy(a.eye);
     const view = a.view ?? 10;
-    this.eyeMat.emissiveIntensity = 0.12 + THREE.MathUtils.smoothstep(view, 2, 8) * 0.6;
+    this.eyeMat.emissiveIntensity = 0.03 + THREE.MathUtils.smoothstep(view, 2.5, 8) * 0.69;
     const size = THREE.MathUtils.clamp(0.03 + view * 0.012, 0.045, 0.3);
     const op = THREE.MathUtils.smoothstep(view, 1.5, 5) * 0.85;
     for (const g of this.eyeGlow) {

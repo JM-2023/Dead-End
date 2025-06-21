@@ -60,7 +60,7 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
 - A fog-of-war map shows only what you have seen.
 
 ### The creature
-- Its body is sculpted in code from signed distance fields and meshed into one seamless skinned mesh. Skin is stretched over a ribcage, spine and shoulder blades, and the skull face has hollow black sockets and a jaw full of needle teeth. All of its animation is procedural: gait, roar, sniffing, stagger, the clawing strike, and crouching to feed.
+- Its body is sculpted in code from signed distance fields and meshed into skinned meshes on one skeleton. Skin is stretched over a ribcage, spine and shoulder blades. The head is meshed separately at a much finer resolution and built like a real skull under shrunken skin: a heavy brow over deep orbits with lidded, clouded eyes, a rotted-away nose, hollow temples and cheeks under the cheekbones, and long, uneven, yellowed teeth in receded gums, on a jaw hinged at the ear. All of its animation is procedural: gait, roar, sniffing, stagger, the clawing strike, and crouching to feed.
 - Its AI has eight states: patrol, investigate, alert, chase, attack, recover, search and stunned.
 - **Sight:** it has a field of view and an awareness meter. Its sight range depends on your flashlight and on whether you are crouching. Shining the light at it gets its attention.
 - **Hearing:** sound travels through the corridors, measured as distance along the maze. Sprinting, landing, blinking and rattling the locked door all make noise.
@@ -140,7 +140,7 @@ src/
     creature.ts         Sculpted creature model and procedural animation
     monster.ts          Creature AI
   render/
-    sdf.ts              Signed distance shapes and a surface-nets mesher
+    sdf.ts              Signed distance shapes and a clipped surface-nets mesher
     viewmodel.ts        The hand and torch seen in first person
     post.ts             HDR post pass: ambient occlusion, bloom, tone mapping, grading, lens effects
     surface.ts          Photoreal material detail: parallax relief, micro detail, wet patches, skin
