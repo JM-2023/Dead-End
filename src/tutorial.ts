@@ -108,6 +108,7 @@ export interface TutorialView {
 
 interface Step {
   id: string;
+  /** The instruction; [X] marks a key or button and is drawn as a keycap. */
   text: (touch: boolean) => string;
   done: (v: TutorialView, run: TutorialRun) => boolean;
 }
@@ -115,22 +116,22 @@ interface Step {
 const STEPS: Step[] = [
   {
     id: 'look',
-    text: (t) => (t ? 'Drag on the right side of the screen to look around. Walk with the left stick.' : 'Look around with the mouse. Walk with W A S D.'),
+    text: (t) => (t ? 'Drag on the right side of the screen to look around. Walk with the left stick.' : 'Look around with the mouse. Walk with [W] [A] [S] [D].'),
     done: (v, run) => Math.hypot(v.player.x - run.startX, v.player.z - run.startZ) > 2.5,
   },
   {
     id: 'sprint',
-    text: (t) => (t ? 'Push the stick all the way forward to sprint to the end of this corridor.' : 'Hold Shift to sprint to the end of this corridor.') + ' Running is fast, but loud and tiring.',
+    text: (t) => (t ? 'Push the stick all the way forward to sprint to the end of this corridor.' : 'Hold [Shift] to sprint to the end of this corridor.') + ' Running is fast, but loud and tiring.',
     done: (v) => v.maze.cellOf(v.player.x, v.player.z).cx === 8,
   },
   {
     id: 'light-off',
-    text: (t) => `It is dark around the corner. ${t ? 'Tap Light' : 'Press Q'} to switch your flashlight off: you will see less, but you will be much harder to spot.`,
+    text: (t) => `It is dark around the corner. ${t ? 'Tap [Light]' : 'Press [Q]'} to switch your flashlight off: you will see less, but you will be much harder to spot.`,
     done: (v) => !v.player.flashlight,
   },
   {
     id: 'light-on',
-    text: (t) => `${t ? 'Tap Light' : 'Press Q'} again to switch it back on. The battery drains while it is on.`,
+    text: (t) => `${t ? 'Tap [Light]' : 'Press [Q]'} again to switch it back on. The battery drains while it is on.`,
     done: (v) => v.player.flashlight,
   },
   {
@@ -147,34 +148,34 @@ const STEPS: Step[] = [
     id: 'blink',
     text: (t) =>
       t
-        ? 'A dead end, but not for you. Face the marked wall and tap Blink: it takes you straight through walls.'
-        : 'A dead end, but not for you. Face the marked wall, hold F to aim your blink, then let go. It goes straight through walls.',
+        ? 'A dead end, but not for you. Face the marked wall and tap [Blink]: it takes you straight through walls.'
+        : 'A dead end, but not for you. Face the marked wall, hold [F] to aim your blink, then let go. It goes straight through walls.',
     done: (v) => v.maze.cellOf(v.player.x, v.player.z).cy >= 3,
   },
   {
     id: 'map',
-    text: (t) => `${t ? 'Tap Map' : 'Press M'} to look at the map. It only shows places you have already seen.`,
+    text: (t) => `${t ? 'Tap [Map]' : 'Press [M]'} to look at the map. It only shows places you have already seen.`,
     done: (_v, run) => run.flags.has('map'),
   },
   {
     id: 'cryo',
-    text: (t) => `Pick up the cryo charge just to the west. It freezes anything close to you for a few seconds (${t ? 'tap Cryo' : 'press G'}).`,
+    text: (t) => `Pick up the cryo charge just to the west. It freezes anything close to you for a few seconds (${t ? 'tap [Cryo]' : 'press [G]'}).`,
     done: (v) => v.taken('freeze'),
   },
   {
     id: 'crouch',
-    text: (t) => `${t ? 'Tap Crouch' : 'Hold C'} and walk a few steps. Crouch-walking is almost silent.`,
+    text: (t) => `${t ? 'Tap [Crouch]' : 'Hold [C]'} and walk a few steps. Crouch-walking is almost silent.`,
     done: (_v, run) => run.crouchWalk > 1.2,
   },
   {
     id: 'stealth',
     text: (t) =>
-      `You are not alone. It hunts by sight and by sound. Find the last key in the ward without being caught. If it gets close, ${t ? 'tap Cryo' : 'press G'} to freeze it.`,
+      `You are not alone. It hunts by sight and by sound. Find the last key in the ward without being caught. If it gets close, ${t ? 'tap [Cryo]' : 'press [G]'} to freeze it.`,
     done: (v) => v.keysGot >= 2,
   },
   {
     id: 'exit',
-    text: (t) => `The exit is unlocked. The lamp over the door burns steady now. Go to it and ${t ? 'tap Door' : 'press E'} to open it.`,
+    text: (t) => `The exit is unlocked. The lamp over the door burns steady now. Go to it and ${t ? 'tap [Door]' : 'press [E]'} to open it.`,
     done: () => false,
   },
 ];

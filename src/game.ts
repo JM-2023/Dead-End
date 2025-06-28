@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DIFFICULTY, MONSTER, NOISE, PLAYER, WORLD, levelSpec, type Difficulty } from './config';
+import { MONSTER, NOISE, PLAYER, RUN, TUTORIAL_THREAT, WORLD, levelSpec, type Threat } from './config';
 import { CreatureModel } from './entities/creature';
 import { Monster, type MonsterCtx, type MonsterSound, type PlayerView } from './entities/monster';
 import { Player, type BlinkSpot } from './entities/player';
@@ -7,7 +7,8 @@ import { Dust } from './render/dust';
 import { Post } from './render/post';
 import { applyProps, enhanceTree, isPhotoreal, setPhotoreal } from './render/surface';
 import { ViewModel, torchGeometry } from './render/viewmodel';
-import { RNG, randomSeed, seedFrom } from './rng';
+import { DEFAULT_NAME, addRun, boardRows, cleanName, fmtTime, parseRuns, standingOf, standings, type RunRecord } from './leaderboard';
+import { RNG, randomSeed } from './rng';
 import { AudioSys, type Emitter } from './systems/audio';
 import { Director } from './systems/director';
 import { Input } from './systems/input';
@@ -26,11 +27,6 @@ import { assignZones, tileZone } from './world/zones';
 type State = 'title' | 'playing' | 'paused' | 'dying' | 'dead' | 'escaping' | 'won';
 type Mode = 'run' | 'tutorial';
 
-interface Records {
-  deepest: Record<Difficulty, number>;
-  escapes: number;
-}
-
 interface LevelStats {
   time: number;
   hurt: number;
@@ -40,7 +36,6 @@ interface LevelStats {
 
 const SOUND_VOL: Record<MonsterSound, number> = { roar_spot: 1, growl_ambush: 0.9, growl_lurk: 0.75, growl_search: 0.8, growl_warn: 0.8, bite: 1 };
 
-const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
@@ -52,8 +47,12 @@ export class Game {
   private audio = new AudioSys();
   private ui = new UI();
   private settings: Settings = migrateSettings(loadJSON('deadend.settings', DEFAULT_SETTINGS));
-  private records: Records = loadJSON('deadend.records', { deepest: { easy: 0, normal: 0, nightmare: 0 }, escapes: 0 });
-  private difficulty: Difficulty = loadJSON('deadend.prefs', { difficulty: 'normal' as Difficulty }).difficulty;
+  /** The player's name, and every run played on this machine (see leaderboard.ts). */
+  private name = cleanName(loadJSON('deadend.player', { name: DEFAULT_NAME }).name);
+  private runs: RunRecord[] = parseRuns(loadJSON('deadend.board', { runs: [] as RunRecord[] }));
+  /** The run in progress. It is on the board from its first step, and updated as it goes. */
+  private run: RunRecord | null = null;
+  private pace = 1;
   private tutorialDone: boolean = loadJSON('deadend.tutorial', { done: false }).done;
   private tex: {
     wall: TX.TexSet;
@@ -327,17 +326,13 @@ export class Game {
   }
 
   private bindUI() {
-    this.ui.setDifficulty(this.difficulty, (d) => {
-      this.difficulty = d;
-      saveJSON('deadend.prefs', { difficulty: d });
-      this.audio.click();
-      this.showRecords();
-    });
+    this.ui.bindName(
+      this.name,
+      (n) => this.setName(n),
+      () => (document.querySelector('[data-act="start"]') as HTMLButtonElement).click(),
+    );
     this.showRecords();
     this.ui.tutorialHint(!this.tutorialDone);
-    this.ui.seedInput().addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') (document.querySelector('[data-act="start"]') as HTMLButtonElement).click();
-    });
     let settingsFrom: 'title' | 'pause' = 'title';
     const boot = async () => {
       this.input.requestLock(); // while the click still counts as a user gesture
@@ -347,12 +342,12 @@ export class Game {
     this.ui.onAction(async (act) => {
       if (act !== 'start' && act !== 'tutorial') this.audio.click();
       switch (act) {
-        case 'start': {
+        case 'start':
+        case 'newrun': {
+          const typed = this.ui.typedName();
+          if (typed) this.setName(typed);
           await boot();
-          const txt = this.ui.seedInput().value;
-          this.runSeed = txt.trim() ? seedFrom(txt) : randomSeed();
-          this.runTime = 0;
-          this.startLevel(1, true);
+          this.startRun();
           break;
         }
         case 'tutorial':
@@ -382,37 +377,66 @@ export class Game {
         case 'help-close':
           this.ui.help(false);
           break;
+        case 'board':
+          this.ui.board('title', boardRows(standings(this.runs), this.name, 10), this.name, 'No runs yet. Yours could be the first.');
+          this.ui.boardPanel(true);
+          break;
+        case 'board-close':
+          this.ui.boardPanel(false);
+          break;
         case 'resume':
           this.resume();
           break;
         case 'restart':
-        case 'retry':
           if (this.mode === 'tutorial') this.startTutorial();
-          else this.startLevel(this.level, true);
-          break;
-        case 'newmaze':
-          this.runSeed = randomSeed();
-          this.runTime = 0;
-          this.startLevel(1, true);
           break;
         case 'next':
           this.startLevel(this.level + 1, false);
           break;
         case 'quit':
+          // Leaving mid-run ends it: whatever was escaped so far stays on the board.
+          if (this.run) this.saveRun(this.state === 'won' ? this.level : this.level - 1);
+          this.run = null;
           this.toTitle();
           break;
       }
     });
   }
 
+  private setName(n: string) {
+    if (n === this.name) return;
+    this.name = n;
+    saveJSON('deadend.player', { name: n });
+    // A run in progress is credited to whoever is playing it when it ends.
+    if (this.run) {
+      this.run.name = n;
+      saveJSON('deadend.board', { runs: this.runs });
+    }
+    this.showRecords();
+  }
+
   private showRecords() {
-    const d = this.records.deepest[this.difficulty];
-    const label = DIFFICULTY[this.difficulty].label;
-    this.ui.setRecords(
-      this.records.escapes === 0
-        ? 'No one has escaped yet.'
-        : `Deepest level escaped on ${label}: ${d || 'none'}. Total escapes: ${this.records.escapes}.`,
-    );
+    const board = standings(this.runs);
+    const top = board[0];
+    const mine = standingOf(board, this.name);
+    const lv = (n: number) => `${n} level${n === 1 ? '' : 's'}`;
+    if (!top) this.ui.setRecords('No runs yet. The leaderboard is empty.');
+    else if (mine && mine.rank === 1) this.ui.setRecords(`You lead the board: ${lv(mine.levels)} escaped in ${fmtTime(mine.time)}.`);
+    else
+      this.ui.setRecords(
+        `Best: ${top.name}, ${lv(top.levels)}. ` + (mine ? `You are #${mine.rank} with ${lv(mine.levels)}.` : `${this.name} has no runs yet.`),
+      );
+    this.ui.board('title', boardRows(board, this.name, 10), this.name, 'No runs yet. Yours could be the first.');
+  }
+
+  /** Record how far the current run got (it is updated in place, so it is never lost). */
+  private saveRun(levels: number) {
+    if (!this.run) return;
+    this.run.name = this.name;
+    this.run.levels = Math.max(this.run.levels, levels);
+    this.run.time = this.runTime;
+    this.run.date = Date.now();
+    saveJSON('deadend.board', { runs: this.runs });
   }
 
   // ================================================================ level building
@@ -690,6 +714,16 @@ export class Game {
     this.ui.objective(null);
   }
 
+  /** A new run: level 1 of the fixed sequence, full hearts, on the board from the start. */
+  private startRun() {
+    this.runSeed = RUN.seed;
+    this.runTime = 0;
+    this.runs = addRun(this.runs, { name: this.name, levels: 0, time: 0, date: Date.now() });
+    this.run = this.runs[this.runs.length - 1];
+    saveJSON('deadend.board', { runs: this.runs });
+    this.startLevel(1, true);
+  }
+
   private startLevel(level: number, fresh: boolean) {
     this.mode = 'run';
     this.tut = null;
@@ -697,15 +731,16 @@ export class Game {
     this.buildLevel(level, this.runSeed);
     const spec = levelSpec(level);
     const s = this.startPos();
-    const maxHp = DIFFICULTY[this.difficulty].hp;
-    if (fresh) this.player.reset(s.x, s.z, s.yaw, maxHp);
+    if (fresh) this.player.reset(s.x, s.z, s.yaw, RUN.hp);
     else this.player.carryOver(s.x, s.z, s.yaw);
     this.playerField.compute(s.x, s.z);
     for (let i = 0; i < spec.monsters; i++) this.spawnMonster(false);
     this.ui.setLevel('Level', String(level));
     this.ui.objective(null);
-    this.beginPlay(DIFFICULTY[this.difficulty]);
-    this.ui.toast(level === 1 ? `Find ${this.keys.length} keys. Find the door.` : `Level ${level}. ${this.keys.length} keys.`, '', 3500);
+    this.pace = spec.pace;
+    this.beginPlay(spec.threat);
+    const them = spec.monsters === 1 ? 'Something is down here with you.' : `${spec.monsters} of them are down here.`;
+    this.ui.toast(level === 1 ? `Find ${this.keys.length} keys. Find the door.` : `Level ${level}. ${this.keys.length} keys. ${them}`, '', 3800);
   }
 
   private startTutorial() {
@@ -718,12 +753,13 @@ export class Game {
     this.playerField.compute(s.x, s.z);
     this.tut = new TutorialRun(s.x, s.z);
     this.ui.setLevel('Tutorial', '');
-    this.beginPlay(DIFFICULTY.easy);
+    this.pace = 0.75;
+    this.beginPlay(TUTORIAL_THREAT);
     this.ui.objective(this.tut.text(this.input.isTouch), this.tut.index + 1, this.tut.total);
   }
 
   /** Everything shared by a fresh level and the tutorial once the world exists. */
-  private beginPlay(diff: (typeof DIFFICULTY)[Difficulty]) {
+  private beginPlay(diff: Threat) {
     this.player.onStep = (kind, noise) => {
       this.audio.footstep(kind);
       this.noise(noise);
@@ -780,7 +816,8 @@ export class Game {
     this.blinkMarker.visible = false;
     this.audio.suspend();
     this.input.exitLock();
-    this.ui.pauseMeta(this.mode === 'tutorial' ? 'Tutorial' : `Level ${this.level}  /  ${DIFFICULTY[this.difficulty].label}  /  seed ${this.runSeed}`);
+    this.ui.pauseMeta(this.mode === 'tutorial' ? 'Tutorial' : `Level ${this.level}  /  run time ${fmtTime(this.runTime)}. Ending the run keeps the levels escaped so far.`);
+    this.ui.pauseMode(this.mode === 'run');
     this.ui.show('pause');
     this.ui.map(false);
     this.mapOpen = false;
@@ -1149,7 +1186,7 @@ export class Game {
       world: this.world!,
       audio: this.audio,
       threat: near,
-      pace: this.difficulty === 'nightmare' ? 1.35 : this.difficulty === 'easy' ? 0.75 : 1,
+      pace: this.pace,
       fright: (n) => (this.bpm = Math.min(185, this.bpm + n)),
       torchCut: (s) => (this.torchCutT = Math.max(this.torchCutT, s)),
     });
@@ -1334,7 +1371,7 @@ export class Game {
     const d = Math.hypot(dx, dz);
     const facing = (dx * p.lookX + dz * p.lookZ) / Math.max(d, 0.01) > 0.45;
     const near = d < PLAYER.interactRange && facing && door.state !== 'open' && door.state !== 'opening';
-    const verb = this.input.isTouch ? 'Tap Door' : 'Press E';
+    const verb = this.input.isTouch ? 'Tap [Door]' : 'Press [E]';
     if (near) {
       this.ui.prompt(door.state === 'locked' ? `Locked. ${this.keysGot} of ${this.keys.length} keys.` : `${verb} to open the exit`);
       if (this.input.pressed('interact')) {
@@ -1534,13 +1571,26 @@ export class Game {
     this.ui.hud(false);
     this.ui.touch(false);
     this.ui.objective(null);
+    const escaped = this.level - 1;
+    const before = standingOf(standings(this.runs.filter((r) => r !== this.run)), this.name);
+    this.saveRun(escaped);
+    this.run = null;
+    const board = standings(this.runs);
+    const mine = standingOf(board, this.name);
+    const best = !!mine && mine.levels === escaped && (!before || escaped > before.levels || (escaped === before.levels && this.runTime < before.time));
+    const lv = escaped === 1 ? '1 level' : `${escaped} levels`;
+    this.ui.verdict(
+      'dead',
+      `${this.name} escaped ${lv}.` + (mine ? ` ${best && before ? 'A new personal best, ' : best ? 'That puts you ' : 'Your best stays '}#${mine.rank} of ${board.length} on the board.` : ''),
+    );
     this.ui.stats('dead', [
-      ['Level', String(this.level)],
-      ['Keys found', `${this.keysGot} of ${this.keys.length}`],
-      ['Time in this maze', fmtTime(this.stats.time)],
+      ['Died on level', String(this.level)],
+      ['Keys found there', `${this.keysGot} of ${this.keys.length}`],
+      ['Total run time', fmtTime(this.runTime)],
       ['Times it saw you', String(this.stats.spotted)],
-      ['Seed', String(this.runSeed)],
     ]);
+    this.ui.board('dead', boardRows(board, this.name, 5), this.name, '');
+    this.showRecords();
     this.ui.show('dead');
   }
 
@@ -1571,19 +1621,20 @@ export class Game {
       window.setTimeout(() => this.ui.fade(0), 50);
       return;
     }
-    const best = this.records.deepest[this.difficulty];
-    this.records.deepest[this.difficulty] = Math.max(best, this.level);
-    this.records.escapes++;
-    saveJSON('deadend.records', this.records);
+    this.saveRun(this.level);
+    const board = standings(this.runs);
+    const mine = standingOf(board, this.name);
+    const next = levelSpec(this.level + 1);
+    const total = next.monsters + next.spawnAtKeys.length;
     this.ui.wonTitle(`You escaped level ${this.level}`);
+    this.ui.verdict('won', mine ? `${this.name} is #${mine.rank} of ${board.length} on the board.` : '');
     this.ui.stats('won', [
       ['Time in this maze', fmtTime(this.stats.time)],
       ['Total run time', fmtTime(this.runTime)],
-      ['Times hurt', String(this.stats.hurt)],
+      ['Hearts left', `${this.player.hp} of ${this.player.maxHp}`],
       ['Times it saw you', String(this.stats.spotted)],
-      ['Blinks used', String(this.stats.blinks)],
-      ['Next level', `${levelSpec(this.level + 1).keys} keys, ${levelSpec(this.level + 1).monsters} hunter${levelSpec(this.level + 1).monsters > 1 ? 's' : ''}`],
-      ['Seed', String(this.runSeed)],
+      ['Next maze', `${next.size} x ${next.size}, ${next.keys} keys`],
+      ['Down there', `${total} creature${total > 1 ? 's' : ''}, ${next.threat.speed > levelSpec(this.level).threat.speed ? 'faster' : 'as fast'}`],
     ]);
     this.ui.show('won');
     window.setTimeout(() => this.ui.fade(0), 50);

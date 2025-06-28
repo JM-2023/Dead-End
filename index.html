@@ -22,8 +22,10 @@
     <div class="level"><span data-level-label>Level</span> <b data-level>1</b></div>
     <div class="keys" data-keys></div>
     <div class="objective" data-objective hidden>
-      <span class="obj-step" data-obj-step></span>
-      <p data-obj-text></p>
+      <div class="note" data-note>
+        <div class="note-head"><span class="obj-step" data-obj-step></span><span class="tally" data-tally></span></div>
+        <p><span class="obj-line" data-obj-text></span></p>
+      </div>
     </div>
   </div>
   <div class="hud-vitals">
@@ -65,30 +67,29 @@
   <div class="title-card">
     <h1 class="logo"><span>Dead</span><span>End</span></h1>
     <p class="tag">Find the keys. Open the door. Don't let it hear you.</p>
+    <label class="field namefield">
+      <span class="label">Your name</span>
+      <input data-name type="text" maxlength="16" placeholder="Nameless" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="go" />
+    </label>
     <button class="btn primary" data-act="start">Enter the maze</button>
     <button class="btn tut" data-act="tutorial">Tutorial <small data-tut-hint>First time? Start here.</small></button>
-    <div class="field">
-      <span class="label">Difficulty</span>
-      <div class="seg" role="radiogroup" aria-label="Difficulty">
-        <button role="radio" data-diff="easy">Easy</button>
-        <button role="radio" data-diff="normal">Normal</button>
-        <button role="radio" data-diff="nightmare">Nightmare</button>
-      </div>
-      <p class="hint" data-diff-hint></p>
-    </div>
-    <label class="field seedfield">
-      <span class="label">Seed</span>
-      <input data-seed type="text" inputmode="text" maxlength="24" placeholder="Random" autocomplete="off" spellcheck="false" />
-    </label>
     <div class="row">
+      <button class="btn" data-act="board">Leaderboard</button>
       <button class="btn" data-act="settings">Settings</button>
       <button class="btn" data-act="help">How to play</button>
     </div>
     <p class="records" data-records></p>
   </div>
-  <aside class="help" data-help hidden>
+  <aside class="panel" data-board-panel hidden>
+    <h2>Leaderboard</h2>
+    <p class="panel-sub">Every run goes down the same mazes. Ranked by levels escaped, then by total time. Kept on this computer only.</p>
+    <table class="board" data-board="title"></table>
+    <button class="btn" data-act="board-close">Back</button>
+  </aside>
+  <aside class="panel help" data-help hidden>
     <h2>How to play</h2>
-    <p>Each level is a new maze. Collect every key to unlock the exit, then get through the door. Something is down there with you. It hunts by sight and by sound. The tutorial walks you through everything step by step.</p>
+    <p>Collect every key to unlock the exit, then get through the door. Something is down there with you. It hunts by sight and by sound. The tutorial walks you through everything step by step.</p>
+    <p>A run is one life: three hearts, carried from maze to maze. Each level is bigger and darker than the last, with more creatures, and they are faster and sharper. How many levels you escape goes on the leaderboard under your name.</p>
     <ul class="controls desktop-only">
       <li><kbd>W A S D</kbd> Move</li>
       <li><kbd>Mouse</kbd> Look</li>
@@ -126,19 +127,24 @@
   <div class="card">
     <h2>Paused</h2>
     <p class="meta" data-pause-meta></p>
+    <label class="field namefield" data-run-only>
+      <span class="label">Playing as</span>
+      <input data-name type="text" maxlength="16" placeholder="Nameless" autocomplete="off" autocapitalize="words" spellcheck="false" />
+    </label>
     <button class="btn primary" data-act="resume">Resume</button>
-    <button class="btn" data-act="restart">Restart level</button>
+    <button class="btn" data-act="restart" data-tutorial-only>Restart the tutorial</button>
     <button class="btn" data-act="settings">Settings</button>
-    <button class="btn" data-act="quit">Quit to title</button>
+    <button class="btn" data-act="quit" data-quit-label>Quit to title</button>
   </div>
 </section>
 
 <section id="dead" class="screen dim red" hidden>
-  <div class="card">
+  <div class="card wide">
     <h2>It caught you</h2>
+    <p class="verdict" data-dead-verdict></p>
     <dl class="stats" data-dead-stats></dl>
-    <button class="btn primary" data-act="retry">Try this maze again</button>
-    <button class="btn" data-act="newmaze">Start over in a new maze</button>
+    <table class="board" data-board="dead"></table>
+    <button class="btn primary" data-act="newrun">Start a new run</button>
     <button class="btn" data-act="quit">Quit to title</button>
   </div>
 </section>
@@ -146,17 +152,18 @@
 <section id="won" class="screen dim light" hidden>
   <div class="card">
     <h2 data-won-title>You escaped</h2>
+    <p class="verdict" data-won-verdict></p>
     <dl class="stats" data-won-stats></dl>
     <button class="btn primary" data-act="next">Go deeper</button>
-    <button class="btn" data-act="quit">Quit to title</button>
+    <button class="btn" data-act="quit">End the run here</button>
   </div>
 </section>
 
 <section id="tutdone" class="screen dim light" hidden>
   <div class="card">
     <h2>Tutorial complete</h2>
-    <p class="lead">That is everything. The real mazes are bigger and darker, the keys are hidden, and the thing down there does not let anyone off easy.</p>
-    <button class="btn primary" data-act="start">Enter the maze</button>
+    <p class="lead">That is everything. The real mazes are bigger and darker, the keys are hidden, and the thing down there does not let anyone off easy. Every level you escape counts on the leaderboard.</p>
+    <button class="btn primary" data-act="start">Start a run</button>
     <button class="btn" data-act="quit">Quit to title</button>
   </div>
 </section>

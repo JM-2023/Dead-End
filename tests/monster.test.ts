@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFICULTY } from '../src/config';
+import type { Threat } from '../src/config';
 import { Monster, type MonsterCtx, type PlayerView } from '../src/entities/monster';
 import { RNG } from '../src/rng';
 import { Maze } from '../src/world/maze';
@@ -19,7 +19,7 @@ function setup(seed: number) {
     maze,
     playerField: field,
     player,
-    diff: DIFFICULTY.normal,
+    diff: { speed: 1, sight: 1, hunt: 1 } satisfies Threat,
     speedBoost: 1,
     others: [m],
     rnd: () => rng.next(),

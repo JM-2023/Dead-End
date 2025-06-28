@@ -246,6 +246,7 @@ function pass(frag: string, uniforms: Record<string, THREE.IUniform>, blending: 
 export class Post {
   private rt: THREE.WebGLRenderTarget;
   private hand: THREE.WebGLRenderTarget;
+  private nothing = new THREE.Scene();
   private aoA = target(4, 4);
   private aoB = target(4, 4);
   private bloom: THREE.WebGLRenderTarget[] = [];
@@ -353,7 +354,9 @@ export class Post {
     r.setRenderTarget(this.hand);
     r.setClearColor(0x000000, 0);
     r.clear();
-    if (overlay) r.render(overlay, camera);
+    // Always render something: a multisampled target only shows what was cleared once a render
+    // resolves it, so with no hand (dead, title) the last hand would otherwise stay on screen.
+    r.render(overlay ?? this.nothing, camera);
     r.setClearColor(this.clear, alpha);
 
     u.aoStrength.value = this.effects ? 0.85 : 0;

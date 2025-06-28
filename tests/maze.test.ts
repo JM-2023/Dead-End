@@ -7,7 +7,7 @@ import { Field } from '../src/world/nav';
 const seeds = Array.from({ length: 40 }, (_, k) => 1000 + k * 7919);
 
 describe('maze generation', () => {
-  for (const level of [1, 2, 3, 6]) {
+  for (const level of [1, 2, 3, 6, 9, 12]) {
     it(`every cell is reachable and the exit is valid (level ${level})`, () => {
       const spec = levelSpec(level);
       for (const s of seeds) {

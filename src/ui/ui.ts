@@ -1,4 +1,4 @@
-import { DIFFICULTY, type Difficulty } from '../config';
+import { DEFAULT_NAME, cleanName, fmtTime, type Standing } from '../leaderboard';
 
 export type Quality = 'low' | 'normal' | 'photoreal';
 
@@ -49,6 +49,56 @@ export function saveJSON(key: string, v: unknown) {
 }
 
 const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
+
+/** Text where [X] marks a key or button, drawn as a keycap. */
+function rich(el: Element, text: string) {
+  el.replaceChildren(
+    ...text.split(/\[([^\]]+)\]/).map((part, i) => {
+      if (i % 2 === 0) return document.createTextNode(part);
+      const k = document.createElement('kbd');
+      k.textContent = part;
+      return k;
+    }),
+  );
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+/**
+ * Tally marks for the tutorial: one stroke per step, struck through in fives. Done steps are in
+ * ink, the rest faint pencil; `fresh` marks the stroke being drawn right now.
+ */
+function tally(done: number, total: number, fresh = -1): SVGSVGElement {
+  const svg = document.createElementNS(SVG, 'svg');
+  const groups = Math.ceil(total / 5);
+  const w = groups * 25 - 5;
+  svg.setAttribute('viewBox', `-2 0 ${w + 4} 16`);
+  svg.setAttribute('width', String(w + 4));
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < total; i++) {
+    const g = Math.floor(i / 5);
+    const j = i % 5;
+    const gx = g * 25;
+    const jit = (n: number) => (Math.sin(i * 12.9898 + n * 78.233) * 43758.5453) % 1;
+    const line = document.createElementNS(SVG, 'line');
+    if (j < 4) {
+      const x = gx + j * 5 + jit(1) * 0.8;
+      line.setAttribute('x1', String(x + jit(2) * 0.9));
+      line.setAttribute('y1', String(1.5 + Math.abs(jit(3))));
+      line.setAttribute('x2', String(x - jit(4) * 0.9));
+      line.setAttribute('y2', String(14 - Math.abs(jit(5))));
+    } else {
+      line.setAttribute('x1', String(gx - 2.5));
+      line.setAttribute('y1', String(11.5 + jit(6)));
+      line.setAttribute('x2', String(gx + 18.5));
+      line.setAttribute('y2', String(4 + jit(7)));
+    }
+    line.setAttribute('class', i < done ? (i === fresh ? 'ink fresh' : 'ink') : 'pencil');
+    svg.appendChild(line);
+  }
+  return svg;
+}
 
 // ------------------------------------------------------------------ ECG trace
 
@@ -155,6 +205,9 @@ export class UI {
   private keySlots = -1;
   private heartSlots = -1;
   private settingsCb: ((s: Settings) => void) | null = null;
+  private objText = '';
+  private objTimer = 0;
+  private promptText = '';
 
   constructor() {
     this.screens = { title: $('#title'), pause: $('#pause'), dead: $('#dead'), won: $('#won'), tutdone: $('#tutdone') };
@@ -191,31 +244,103 @@ export class UI {
   }
 
   // ---- title
-  setDifficulty(d: Difficulty, onPick: (d: Difficulty) => void) {
-    const btns = document.querySelectorAll<HTMLButtonElement>('[data-diff]');
-    const apply = (v: Difficulty) => {
-      btns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.diff === v)));
-      $('[data-diff-hint]').textContent = DIFFICULTY[v].hint;
+  /**
+   * The name fields (title screen and pause menu). Typing keeps to plain English characters;
+   * the name is committed when a field loses focus or Enter is pressed.
+   */
+  bindName(name: string, onCommit: (name: string) => void, onEnter: () => void) {
+    const inputs = document.querySelectorAll<HTMLInputElement>('[data-name]');
+    const shown = (n: string) => (n === DEFAULT_NAME ? '' : n); // the placeholder already says it
+    const commit = (el: HTMLInputElement) => {
+      const n = cleanName(el.value);
+      inputs.forEach((i) => (i.value = shown(n)));
+      onCommit(n);
     };
-    btns.forEach((b) =>
-      b.addEventListener('click', () => {
-        apply(b.dataset.diff as Difficulty);
-        onPick(b.dataset.diff as Difficulty);
-      }),
-    );
-    apply(d);
+    inputs.forEach((el) => {
+      el.value = shown(name);
+      el.addEventListener('input', () => {
+        const v = el.value.replace(/[^\x20-\x7e]/g, '');
+        if (v !== el.value) el.value = v;
+      });
+      el.addEventListener('change', () => commit(el));
+      el.addEventListener('keydown', (e) => {
+        e.stopPropagation(); // typing a name never steers the game
+        if (e.key === 'Enter') {
+          commit(el);
+          el.blur();
+          if (el.closest('#title')) onEnter();
+        }
+      });
+    });
   }
 
-  seedInput(): HTMLInputElement {
-    return $('[data-seed]');
+  /** The name as currently typed in the visible field. */
+  typedName(): string | null {
+    const el = Array.from(document.querySelectorAll<HTMLInputElement>('[data-name]')).find((i) => i.offsetParent !== null);
+    return el ? cleanName(el.value) : null;
   }
 
   setRecords(text: string) {
     $('[data-records]').textContent = text;
   }
 
+  /** The two side panels on the title screen share one spot: opening one closes the other. */
   help(open: boolean) {
     $('[data-help]').hidden = !open;
+    if (open) $('[data-board-panel]').hidden = true;
+  }
+
+  boardPanel(open: boolean) {
+    $('[data-board-panel]').hidden = !open;
+    if (open) $('[data-help]').hidden = true;
+  }
+
+  /** Fill a leaderboard table. `me` is highlighted; `gap` rows stand for ranks left out. */
+  board(which: 'title' | 'dead', rows: (Standing | 'gap')[], me: string, empty: string) {
+    const table = $(`[data-board="${which}"]`);
+    const mine = cleanName(me).toLowerCase();
+    const cell = (tag: 'td' | 'th', text: string, cls = '') => {
+      const c = document.createElement(tag);
+      c.textContent = text;
+      if (cls) c.className = cls;
+      return c;
+    };
+    const head = document.createElement('tr');
+    head.append(cell('th', '#', 'rank'), cell('th', 'Name', 'who'), cell('th', 'Levels', 'num'), cell('th', 'Time', 'num'));
+    const body = rows.map((r) => {
+      const tr = document.createElement('tr');
+      if (r === 'gap') {
+        tr.className = 'gap';
+        tr.append(cell('td', '...', 'rank'), cell('td', ''), cell('td', ''), cell('td', ''));
+        return tr;
+      }
+      if (r.name.toLowerCase() === mine) tr.className = 'me';
+      tr.append(cell('td', String(r.rank), 'rank'), cell('td', r.name, 'who'), cell('td', String(r.levels), 'num'), cell('td', fmtTime(r.time), 'num'));
+      return tr;
+    });
+    if (!body.length) {
+      const tr = document.createElement('tr');
+      const td = cell('td', empty, 'empty');
+      td.colSpan = 4;
+      tr.append(td);
+      body.push(tr);
+    }
+    const thead = document.createElement('thead');
+    thead.append(head);
+    const tbody = document.createElement('tbody');
+    tbody.append(...body);
+    table.replaceChildren(thead, tbody);
+  }
+
+  verdict(which: 'dead' | 'won', text: string) {
+    $(`[data-${which}-verdict]`).textContent = text;
+  }
+
+  /** The pause menu differs between a run (name field, quitting ends the run) and the tutorial. */
+  pauseMode(run: boolean) {
+    document.querySelectorAll<HTMLElement>('#pause [data-run-only]').forEach((el) => (el.hidden = !run));
+    document.querySelectorAll<HTMLElement>('#pause [data-tutorial-only]').forEach((el) => (el.hidden = run));
+    $('#pause [data-quit-label]').textContent = run ? 'End the run' : 'Quit to title';
   }
 
   /** The tutorial button says "start here" until the tutorial has been finished once. */
@@ -230,18 +355,42 @@ export class UI {
     $('[data-level]').textContent = value;
   }
 
-  /** The tutorial's current instruction, or null to hide the panel. */
+  /**
+   * The tutorial's current instruction, written on a scrap of paper, or null to hide it. When the
+   * step changes, the old line is crossed out and a tally mark is added before the new one shows.
+   */
   objective(text: string | null, step = 0, total = 0) {
     const box = $('[data-objective]');
-    box.hidden = !text;
-    if (!text) return;
-    const p = $('[data-obj-text]', box);
-    if (p.textContent === text) return;
-    p.textContent = text;
-    $('[data-obj-step]', box).textContent = step === total ? 'Last step' : `Step ${step} of ${total}`;
-    box.classList.remove('new');
-    void box.offsetWidth; // restart the highlight animation
-    box.classList.add('new');
+    clearTimeout(this.objTimer);
+    box.classList.remove('done');
+    if (!text) {
+      box.hidden = true;
+      this.objText = '';
+      return;
+    }
+    if (text === this.objText && !box.hidden) return;
+    const show = () => {
+      this.objText = text;
+      box.hidden = false;
+      rich($('[data-obj-text]', box), text);
+      $('[data-obj-step]', box).textContent = step === total ? 'Last step' : `Step ${step} of ${total}`;
+      $('[data-tally]', box).replaceChildren(tally(step - 1, total));
+      const note = $('[data-note]', box);
+      note.classList.remove('new');
+      void note.offsetWidth; // restart the animation
+      note.classList.add('new');
+    };
+    if (box.hidden || !this.objText || step < 2) {
+      show();
+      return;
+    }
+    // Cross out the finished step and ink its tally mark, then turn to the next.
+    box.classList.add('done');
+    $('[data-tally]', box).replaceChildren(tally(step - 1, total, step - 2));
+    this.objTimer = window.setTimeout(() => {
+      box.classList.remove('done');
+      show();
+    }, 900);
   }
 
   setKeys(got: number, total: number) {
@@ -290,9 +439,11 @@ export class UI {
     ($('i', s) as HTMLElement).style.width = `${Math.round(frac * 100)}%`;
   }
 
+  /** A short hint near the middle of the screen; [X] is drawn as a keycap. */
   prompt(text: string | null) {
     const p = $('[data-prompt]');
-    if (text) p.textContent = text;
+    if (text && text !== this.promptText) rich(p, text);
+    if (text) this.promptText = text;
     p.classList.toggle('show', !!text);
   }
 

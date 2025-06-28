@@ -16,8 +16,16 @@ npm run dev
 Then open http://localhost:5199. Use a desktop browser with a mouse for the full experience. Touch devices get on-screen controls.
 
 The title screen offers two ways in:
-- **Tutorial:** a short, safe level that teaches one thing at a time. It covers looking and moving, the flashlight, crouching, supplies, keys, blinking through a wall, hiding from the creature, and the exit. The creature in it cannot kill you.
-- **Enter the maze:** the real game.
+- **Tutorial:** a short, safe level that teaches one thing at a time. It covers looking and moving, the flashlight, crouching, supplies, keys, blinking through a wall, hiding from the creature, and the exit. The creature in it cannot kill you. Each instruction is written on a scrap of paper; finished steps are crossed out and counted in tally marks.
+- **Enter the maze:** a ranked run under your name (see below).
+
+### Runs and the leaderboard
+
+- Type your name on the title screen (or in the pause menu during a run). Each name is its own player on the board.
+- A run is one life: three hearts carried from maze to maze. It ends when the creatures catch you, or when you end it from the pause menu or a results screen.
+- The difficulty is fixed, not random and not chosen: every run goes down the same sequence of mazes on the same curve, so runs compare fairly. Level 1 is a 7x7 maze with one slow, short-sighted creature. Each level after it is larger, with fewer loops, fewer lamps, more keys and more creatures, which move faster, see further and hunt more often. The curve flattens out at level 11 (22x22 cells).
+- The leaderboard ranks each name by its best run: the most levels escaped, then the shortest total play time. A run is saved as it goes, so it counts even if the tab is closed.
+- Everything stays on this computer, in the browser's local storage. Names keep to plain English characters.
 
 To make the single-file build:
 
@@ -55,8 +63,7 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
   - Ward: tube-frame beds (some with a body under the sheet), wheelchairs, drip stands, body bags.
   - Concrete: lockers, filing cabinets, desks with a CRT still showing static.
 - There are also bodies slumped under tarps, ritual circles of candles, writing on the walls, swinging lamps, chains, and sparking wires.
-- Levels grow from 8x8 to 18x18 cells, with more keys and more creatures.
-- Seeds can be shared. Type a seed on the title screen to replay the same maze.
+- Levels grow from 7x7 to 22x22 cells, with more keys and more creatures (see the curve in `config.ts`).
 - A fog-of-war map shows only what you have seen.
 
 ### The creature
@@ -92,7 +99,7 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
 - A post pass adds tone mapping, colour grading, chromatic fringing, a blink warp, a fear wobble, a hurt flash and film grain. In Photoreal it also adds ambient occlusion and bloom (see below). Exponential fog and drifting dust in the beam limit how far you can see.
 - **The director:** when nothing is hunting you, it stages something now and then: footsteps behind you, a distant bang, a burst of sparks, a blackout, a whisper, breathing, or a glimpse of the creature at the end of a corridor that is gone when you get close. None of it can hurt you.
 - The audio is positional, using HRTF panning. Walls muffle sounds that are behind them, and corridors add reverb. Footsteps, doors, drips and the ambient drone are synthesised live. The creature's voice uses the author's own recordings.
-- There are three difficulty levels: Easy, Normal and Nightmare. Settings cover mouse sensitivity, invert Y, field of view, graphics quality, frame rate limit, volume and head bob. Your best runs are saved in the browser.
+- Settings cover mouse sensitivity, invert Y, field of view, graphics quality, frame rate limit, volume and head bob.
 
 ### Graphics quality and heat
 Three graphics levels can be switched at any time in Settings, and take effect at once:
@@ -121,7 +128,8 @@ index.html              Markup for the HUD, menus and touch controls
 src/
   main.ts               Entry point: WebGL check, boot
   game.ts               Game loop, level flow, state machine, glue
-  config.ts             All tuning numbers: world, player, noise, monster, difficulty, levels
+  config.ts             All tuning numbers: world, player, noise, monster, and the run's difficulty curve
+  leaderboard.ts        Local runs and the leaderboard: names, ranking, storage
   rng.ts                Seeded random numbers
   tutorial.ts           The tutorial level and its step-by-step objectives
   world/
@@ -170,6 +178,8 @@ The tests check these things:
 - The creature hears, chases, loses the player and recovers from a stun as expected.
 - A blink goes through a wall but never lands inside a wall, a prop or outside the maze.
 - The tutorial can only be finished by blinking through its wall, and every area gets a zone.
+- The run's difficulty curve starts gentle, never gets easier, and gives every run the same mazes.
+- The leaderboard ranks runs correctly, lists each player once, keeps names English-only, and never loses anyone's best run.
 - The sculpting mesher builds a closed, outward-facing mesh with valid skin weights.
 - Saved settings from older versions are mapped onto the current quality levels and frame rate limits.
 - Every source file is English-only.

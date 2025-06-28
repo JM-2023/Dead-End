@@ -32,18 +32,6 @@ export class RNG {
   }
 }
 
-/** Turns any text into a 32-bit seed (FNV-1a). Plain numbers are used as-is. */
-export function seedFrom(text: string): number {
-  const t = text.trim();
-  if (/^\d{1,9}$/.test(t)) return Number(t) >>> 0;
-  let h = 0x811c9dc5;
-  for (let i = 0; i < t.length; i++) {
-    h ^= t.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return h >>> 0;
-}
-
 export function randomSeed(): number {
   return Math.floor(Math.random() * 900_000_000) + 100_000_000;
 }

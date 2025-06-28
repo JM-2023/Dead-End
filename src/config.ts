@@ -70,39 +70,56 @@ export const MONSTER = {
   huntInterval: [18, 30] as [number, number], // seconds between "hunter instinct" re-targets
 };
 
-export type Difficulty = 'easy' | 'normal' | 'nightmare';
+/** How dangerous the creatures are. 1 is the base tuning above. */
+export interface Threat {
+  speed: number; // movement speed
+  sight: number; // how far it sees
+  hunt: number; // how often it homes in on the player by instinct
+}
 
-export const DIFFICULTY: Record<Difficulty, { label: string; speed: number; sight: number; hp: number; hunt: number; hint: string }> = {
-  easy: { label: 'Easy', speed: 0.88, sight: 0.8, hp: 4, hunt: 0.5, hint: 'Slower, half-blind stalkers. 4 hearts.' },
-  normal: { label: 'Normal', speed: 1, sight: 1, hp: 3, hunt: 1, hint: 'The intended experience. 3 hearts.' },
-  nightmare: { label: 'Nightmare', speed: 1.1, sight: 1.25, hp: 2, hunt: 1.6, hint: 'Faster, sharper, relentless. 2 hearts.' },
+/** The tutorial's creature: slow and half-blind. */
+export const TUTORIAL_THREAT: Threat = { speed: 0.88, sight: 0.8, hunt: 0.5 };
+
+/**
+ * A run: one life of hearts carried from level to level, until the creatures get you. Every run
+ * plays the same fixed sequence of mazes on the same difficulty curve, so the leaderboard
+ * compares like with like.
+ */
+export const RUN = {
+  hp: 3,
+  seed: 0x0de4d3e,
 };
 
 export interface LevelSpec {
   size: number; // cells per side
   keys: number;
   monsters: number; // at start
-  spawnAtKeys: number[]; // extra monster appears when this many keys are held
-  braid: number; // fraction of dead ends opened into loops
+  spawnAtKeys: number[]; // an extra creature appears when this many keys are held
+  braid: number; // fraction of dead ends opened into loops (fewer loops: more dead ends, fewer escapes)
   rooms: number;
   lampEvery: number; // roughly one lamp per N cells
+  threat: Threat;
+  pace: number; // how often the director stages scares
 }
 
+/** The fixed difficulty curve. Everything grows with depth until it reaches its cap. */
 export function levelSpec(level: number): LevelSpec {
-  const table: LevelSpec[] = [
-    { size: 8, keys: 3, monsters: 1, spawnAtKeys: [], braid: 0.45, rooms: 1, lampEvery: 4 },
-    { size: 10, keys: 4, monsters: 1, spawnAtKeys: [2], braid: 0.4, rooms: 2, lampEvery: 5 },
-    { size: 12, keys: 5, monsters: 2, spawnAtKeys: [3], braid: 0.38, rooms: 2, lampEvery: 6 },
-  ];
-  if (level <= table.length) return table[level - 1];
-  const extra = level - table.length;
+  const n = Math.max(1, Math.floor(level));
+  const k = n - 1;
+  const grow = (from: number, step: number, cap: number) => Math.round(Math.min(cap, from + step * k) * 1000) / 1000;
+  const keys = Math.min(6, 2 + Math.floor(n / 2));
+  const spawnAtKeys: number[] = [];
+  if (n >= 2) spawnAtKeys.push(Math.ceil(keys / 2));
+  if (n >= 4) spawnAtKeys.push(keys - 1);
   return {
-    size: Math.min(12 + extra, 18),
-    keys: 5,
-    monsters: 2 + Math.floor(extra / 2),
-    spawnAtKeys: [2, 4],
-    braid: 0.35,
-    rooms: 3,
-    lampEvery: 7,
+    size: Math.min(22, 6 + n + Math.floor(n / 2)),
+    keys,
+    monsters: Math.min(5, 1 + Math.floor(k / 2)),
+    spawnAtKeys,
+    braid: Math.max(0.12, grow(0.5, -0.035, 1)),
+    rooms: Math.min(4, 1 + Math.floor(n / 3)),
+    lampEvery: Math.min(9, 4 + Math.floor(k / 2)),
+    threat: { speed: grow(0.8, 0.035, 1.12), sight: grow(0.7, 0.06, 1.3), hunt: grow(0.35, 0.15, 2) },
+    pace: grow(0.75, 0.08, 1.5),
   };
 }
