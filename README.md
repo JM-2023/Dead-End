@@ -4,7 +4,7 @@ A first-person horror maze game that runs in the browser. Find the keys, open th
 
 DEAD END is a ground-up web remake of **Maze-Hunt**, an earlier Unity project by the same author. It keeps the core idea (a procedural maze, keys to collect, an exit door, a creature that hunts you) and rebuilds everything else for the browser with Three.js and TypeScript.
 
-The production build is a **single self-contained HTML file** (about 1 MB). Scripts, styles, textures and sounds are all inside it. It needs no server, CDN or network connection.
+The production build is a **single self-contained HTML file** (about 1.5 MB). Scripts, styles, textures and sounds are all inside it. It needs no server, CDN or network connection.
 
 ## Play
 
@@ -98,7 +98,8 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
 - Props have bevelled edges and soft contact shadows where they meet the floor. Bodies under sheets and body bags are sculpted, not built from boxes.
 - A post pass adds tone mapping, colour grading, chromatic fringing, a blink warp, a fear wobble, a hurt flash and film grain. In Photoreal it also adds ambient occlusion and bloom (see below). Exponential fog and drifting dust in the beam limit how far you can see.
 - **The director:** when nothing is hunting you, it stages something now and then: footsteps behind you, a distant bang, a burst of sparks, a blackout, a whisper, breathing, or a glimpse of the creature at the end of a corridor that is gone when you get close. None of it can hurt you.
-- The audio is positional, using HRTF panning. Walls muffle sounds that are behind them, and corridors add reverb. Footsteps, doors, drips and the ambient drone are synthesised live. The creature's voice uses the author's own recordings.
+- The audio is positional, using HRTF panning. Walls muffle sounds that are behind them, and corridors add reverb. The creature's voice uses the author's own recordings, with several takes of each sound so it rarely repeats itself. Between growls it breathes, louder and faster in a chase. Footsteps change with the floor (brick, tile or concrete), and the tunnels keep up a slowly shifting drone with distant noises: pipes, chains, rats, knocking, falling grit.
+- When you die the creature feeds briefly and then goes quiet. The maze fades out behind the result screen, so nothing keeps playing under it.
 - Settings cover mouse sensitivity, invert Y, field of view, graphics quality, frame rate limit, volume and head bob.
 
 ### Graphics quality and heat
@@ -188,9 +189,11 @@ The tests check these things:
 
 The creature's roars and growls, the heartbeat, the hurt sound and the blink sound are the author's own recordings from the original Maze-Hunt project. They are converted to small mono MP3 files in `assets/audio/`.
 
+A sound can have several takes: `growl_lurk.mp3`, `growl_lurk_2.mp3`, `growl_lurk_3.mp3` and so on. The game levels every take to the first one, never plays the same take twice in a row, and varies the pitch and level a little each time.
+
 `npm run audio` regenerates them. It needs `ffmpeg` and the original project in `../Maze-Hunt`. The converted files are already committed, so you do not need to run it.
 
-All other sounds are synthesised at runtime with the Web Audio API.
+All other sounds (footsteps, breathing, claws, doors, water and the ambience) are synthesised at runtime with the Web Audio API.
 
 ## Tech
 

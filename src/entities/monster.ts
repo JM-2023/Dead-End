@@ -5,7 +5,9 @@ import { Field } from '../world/nav';
 import { CreatureModel, type Pose } from './creature';
 
 export type MState = 'patrol' | 'investigate' | 'alert' | 'chase' | 'search' | 'attack' | 'recover' | 'stunned' | 'feed';
-export type MonsterSound = 'roar_spot' | 'growl_ambush' | 'growl_lurk' | 'growl_search' | 'growl_warn' | 'bite';
+/** Recorded voices (each with several takes) and synthesised body sounds. */
+export type MonsterVoice = 'roar_spot' | 'growl_ambush' | 'growl_lurk' | 'growl_search' | 'growl_warn' | 'bite' | 'growl_feed';
+export type MonsterSound = MonsterVoice | 'breath' | 'breath_hard' | 'swipe' | 'tear';
 
 export interface PlayerView {
   x: number;
@@ -67,6 +69,11 @@ export class Monster {
   private hasSteer = false;
   private huntT: number;
   private growlT = 4;
+  private breathT = 2;
+  /** Seconds since its last growl or roar: it only breathes audibly in between. */
+  private quietT = 10;
+  /** Bites taken over a body. It stops after a few; nothing should loop under the death screen. */
+  private feedBites = 0;
   private pauseT = 0;
   private search: P2 = { x: 0, z: 0 };
   private struck = false;
@@ -93,6 +100,12 @@ export class Monster {
   /** It got the player: stand over the body. */
   killed() {
     this.set('feed');
+    this.feedBites = 0;
+  }
+
+  private say(ctx: MonsterCtx, s: MonsterVoice) {
+    ctx.sound(this, s);
+    this.quietT = 0;
   }
 
   private set(s: MState) {
@@ -132,7 +145,7 @@ export class Monster {
     this.search.z = z;
     this.goalSet = false;
     this.pauseT = 1.2;
-    if (ctx.rnd() < 0.6) ctx.sound(this, 'growl_search');
+    if (ctx.rnd() < 0.6) this.say(ctx, 'growl_search');
   }
 
   /** A noise was made `pathDist` metres away (through the maze) with the given audible radius. */
@@ -147,7 +160,7 @@ export class Monster {
     }
     this.awareness = Math.min(1.2, this.awareness + 0.12 + strength * 0.4);
     if (this.state !== 'investigate' || strength > 0.3) {
-      if (this.state === 'patrol' && ctx.rnd() < 0.5) ctx.sound(this, 'growl_warn');
+      if (this.state === 'patrol' && ctx.rnd() < 0.5) this.say(ctx, 'growl_warn');
       this.investigate(x, z, strength > 0.55);
     }
   }
@@ -193,10 +206,10 @@ export class Monster {
       ctx.spotted(this);
       if (dist < 4.5) {
         this.set('chase');
-        ctx.sound(this, 'growl_ambush');
+        this.say(ctx, 'growl_ambush');
       } else {
         this.set('alert');
-        ctx.sound(this, 'roar_spot');
+        this.say(ctx, 'roar_spot');
       }
       this.lostT = 0;
     }
@@ -232,7 +245,7 @@ export class Monster {
         this.growlT -= dt;
         if (this.growlT <= 0) {
           this.growlT = 8 + ctx.rnd() * 9;
-          ctx.sound(this, 'growl_lurk');
+          this.say(ctx, 'growl_lurk');
         }
         if (this.pauseT > 0) {
           this.pauseT -= dt;
@@ -282,12 +295,12 @@ export class Monster {
         if (dist <= MONSTER.attackRange && this.los) {
           this.set('attack');
           this.struck = false;
-          ctx.sound(this, 'bite');
+          this.say(ctx, 'bite');
         }
         this.growlT -= dt;
         if (this.growlT <= 0) {
           this.growlT = 3 + ctx.rnd() * 3;
-          ctx.sound(this, 'growl_ambush');
+          this.say(ctx, 'growl_ambush');
         }
         break;
       }
@@ -304,6 +317,7 @@ export class Monster {
         direct = p;
         if (!this.struck && this.stateT >= MONSTER.windup) {
           this.struck = true;
+          ctx.sound(this, 'swipe');
           // Damage is only dealt if the player is *still* in reach when the claws land: it can be dodged.
           const stillThere = Math.hypot(p.x - this.x, p.z - this.z) <= MONSTER.hitRange && ctx.maze.lineClear(this.x, this.z, p.x, p.z);
           const hit = stillThere && ctx.hitPlayer(this);
@@ -362,7 +376,13 @@ export class Monster {
         pose = 'feed';
         poseT = (this.stateT * 0.8) % 1;
         const was = ((this.stateT - dt) * 0.8) % 1;
-        if (was < 0.58 && poseT >= 0.58) ctx.sound(this, 'bite');
+        // A bite, tearing, a low growl over the body, one more tear: then it stays quiet.
+        if (was < 0.58 && poseT >= 0.58 && this.feedBites < 4) {
+          this.feedBites++;
+          if (this.feedBites === 1) this.say(ctx, 'bite');
+          else if (this.feedBites === 3) this.say(ctx, 'growl_feed');
+          else ctx.sound(this, 'tear');
+        }
         break;
       }
       case 'stunned': {
@@ -374,6 +394,16 @@ export class Monster {
         }
         break;
       }
+    }
+
+    // ---- breathing, between growls; quicker and harsher when it is after you
+    this.quietT += dt;
+    this.breathT -= dt;
+    if (this.breathT <= 0) {
+      const hard = this.state === 'chase' || this.state === 'recover' || this.state === 'search';
+      this.breathT = hard ? 1.2 + ctx.rnd() * 0.8 : 2.6 + ctx.rnd() * 2.4;
+      const silent = this.state === 'stunned' || this.state === 'feed' || this.state === 'attack' || this.state === 'alert';
+      if (!silent && this.quietT > 1.8) ctx.sound(this, hard ? 'breath_hard' : 'breath');
     }
 
     // ---- steering

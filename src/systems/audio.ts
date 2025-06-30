@@ -1,17 +1,59 @@
-import bite from '../../assets/audio/bite.mp3';
-import blink from '../../assets/audio/blink.mp3';
-import growlAmbush from '../../assets/audio/growl_ambush.mp3';
-import growlLurk from '../../assets/audio/growl_lurk.mp3';
-import growlSearch from '../../assets/audio/growl_search.mp3';
-import growlWarn from '../../assets/audio/growl_warn.mp3';
-import heartbeat from '../../assets/audio/heartbeat.mp3';
-import hurt from '../../assets/audio/hurt.mp3';
-import roarFar from '../../assets/audio/roar_far.mp3';
-import roarSpot from '../../assets/audio/roar_spot.mp3';
+// Recorded clips come from the original Maze-Hunt project (the author's own creature recordings);
+// everything else is synthesised here. Each creature sound has several takes, picked at random.
+const FILES = import.meta.glob('../../assets/audio/*.mp3', { eager: true, import: 'default' }) as Record<string, string>;
+const CLIPS: Record<string, string> = {};
+for (const [path, url] of Object.entries(FILES)) CLIPS[path.slice(path.lastIndexOf('/') + 1, -4)] = url;
 
-// Recorded clips come from the original Maze-Hunt project; everything else is synthesised here.
-const CLIPS = { bite, blink, growl_ambush: growlAmbush, growl_lurk: growlLurk, growl_search: growlSearch, growl_warn: growlWarn, heartbeat, hurt, roar_far: roarFar, roar_spot: roarSpot };
-export type Clip = keyof typeof CLIPS;
+/** Sounds the game asks for by name. Creature sounds are pools of takes: name, name_2, name_3... */
+export type Clip =
+  | 'bite'
+  | 'blink'
+  | 'growl_ambush'
+  | 'growl_feed'
+  | 'growl_lurk'
+  | 'growl_search'
+  | 'growl_warn'
+  | 'heartbeat'
+  | 'hurt'
+  | 'roar_far'
+  | 'roar_spot';
+
+/** Takes of one sound, in order: the first is the reference for loudness. */
+export function takesOf(name: string, files: string[]): string[] {
+  const re = new RegExp(`^${name}(_\\d+)?$`);
+  return files.filter((f) => re.test(f)).sort((a, b) => (a === name ? -1 : b === name ? 1 : a.localeCompare(b, 'en', { numeric: true })));
+}
+
+/** Pick a take at random, never the one played last time (when there is a choice). */
+export function pickTake<T>(takes: T[], last: T | undefined, rnd: () => number): T {
+  if (takes.length < 2) return takes[0];
+  const pool = takes.filter((t) => t !== last);
+  return pool[Math.floor(rnd() * pool.length) % pool.length];
+}
+
+/** Loudness of the sounding part of a clip (quiet tails and gaps are left out). */
+function activeRms(buf: AudioBuffer): number {
+  const d = buf.getChannelData(0);
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = d[i] * d[i];
+    if (v > 1e-4) {
+      sum += v;
+      n++;
+    }
+  }
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
+export type Surface = 'brick' | 'tile' | 'concrete';
+
+// How each floor sounds underfoot: the body of the step, its grit, a ring for hard tile, loose debris.
+const SURFACES: Record<Surface, { body: number; q: number; decay: number; tick: number; grit: number; ring: number; debris: number }> = {
+  brick: { body: 520, q: 1.0, decay: 0.12, tick: 3200, grit: 0.55, ring: 0, debris: 0.28 },
+  tile: { body: 1150, q: 1.5, decay: 0.065, tick: 4600, grit: 0.7, ring: 2900, debris: 0.08 },
+  concrete: { body: 380, q: 0.9, decay: 0.14, tick: 2500, grit: 0.35, ring: 0, debris: 0.16 },
+};
 
 async function decode(ctx: AudioContext, url: string): Promise<AudioBuffer> {
   let data: ArrayBuffer;
@@ -78,7 +120,19 @@ export class AudioSys {
   sfx!: GainNode;
   reverbSend!: GainNode;
   private amb!: GainNode;
-  private buffers = new Map<Clip, AudioBuffer>();
+  /** World sounds (everything in the maze). Faded out under the death and result screens. */
+  private world!: GainNode;
+  /** Menu clicks: never faded. */
+  private uiBus!: GainNode;
+  private buffers = new Map<string, AudioBuffer>();
+  /** Gain that brings each take to the loudness of its sound's first take. */
+  private level = new Map<string, number>();
+  private takes = new Map<string, string[]>();
+  private lastTake = new Map<string, string>();
+  private foot = 1;
+  private drone: OscillatorNode[] = [];
+  /** The run is over (death, escape): the place stops making its little noises. */
+  private hushed = false;
   private noise!: AudioBuffer;
   private ambTimers: number[] = [];
   private volume = 0.8;
@@ -102,10 +156,14 @@ export class AudioSys {
     comp.threshold.value = -14;
     comp.ratio.value = 4;
     this.master.connect(comp).connect(ctx.destination);
+    this.world = ctx.createGain();
+    this.world.connect(this.master);
+    this.uiBus = ctx.createGain();
+    this.uiBus.connect(this.master);
     this.sfx = ctx.createGain();
-    this.sfx.connect(this.master);
+    this.sfx.connect(this.world);
     this.amb = ctx.createGain();
-    this.amb.gain.value = 0.9;
+    this.amb.gain.value = AMB_LEVEL;
     this.amb.connect(this.master);
 
     // Long, dark convolution reverb: the sound of wet concrete tunnels.
@@ -115,7 +173,7 @@ export class AudioSys {
     this.reverbSend.gain.value = 0.38;
     const revOut = ctx.createGain();
     revOut.gain.value = 0.75;
-    this.reverbSend.connect(rev).connect(revOut).connect(this.master);
+    this.reverbSend.connect(rev).connect(revOut).connect(this.world);
 
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -123,7 +181,7 @@ export class AudioSys {
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
 
     await Promise.all(
-      (Object.keys(CLIPS) as Clip[]).map(async (k) => {
+      Object.keys(CLIPS).map(async (k) => {
         try {
           this.buffers.set(k, await decode(ctx, CLIPS[k]));
         } catch {
@@ -131,6 +189,18 @@ export class AudioSys {
         }
       }),
     );
+    // Group the takes of each sound and level them to its first take, which the mix was tuned on.
+    const names = [...this.buffers.keys()];
+    for (const n of names) {
+      if (/_\d+$/.test(n)) continue;
+      const takes = takesOf(n, names);
+      this.takes.set(n, takes);
+      const ref = activeRms(this.buffers.get(n)!);
+      for (const t of takes) {
+        const r = activeRms(this.buffers.get(t)!);
+        this.level.set(t, r > 0 && ref > 0 ? Math.min(2.5, Math.max(0.4, ref / r)) : 1);
+      }
+    }
     this.startAmbience();
     this.ready = true;
   }
@@ -138,6 +208,24 @@ export class AudioSys {
   setVolume(v: number) {
     this.volume = v;
     if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
+  }
+
+  /**
+   * Fade every sound in the maze to `to` (0..1) over about `sec` seconds. The ambient bed (drone
+   * and air) fades to `bed`; while the maze is hushed, no drips or distant events are scheduled.
+   */
+  duck(to: number, sec: number, bed = to) {
+    if (!this.ctx) return;
+    this.hushed = to < 0.5;
+    const now = this.ctx.currentTime;
+    const tc = Math.max(0.01, sec / 3);
+    for (const [g, v] of [
+      [this.world.gain, to],
+      [this.amb.gain, AMB_LEVEL * bed],
+    ] as const) {
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(v, now, tc);
+    }
   }
 
   suspend() {
@@ -187,16 +275,25 @@ export class AudioSys {
     return this.ctx ? new Emitter(this) : null;
   }
 
-  /** Play a recorded clip, either flat (UI/self) or through an emitter. */
-  play(name: Clip, opts: { vol?: number; rate?: number; to?: Emitter | null; wet?: number } = {}) {
+  /**
+   * Play a recorded sound, either flat (the player's own) or through an emitter. Sounds with
+   * several takes pick one (never the same twice running), and every play varies a little in
+   * pitch and level, so nothing repeats exactly.
+   */
+  play(name: Clip, opts: { vol?: number; rate?: number; to?: Emitter | null; wet?: number; at?: number; vary?: number } = {}) {
     const ctx = this.ctx;
-    const buf = this.buffers.get(name);
-    if (!ctx || !buf) return;
+    if (!ctx) return;
+    const takes = this.takes.get(name) ?? [name];
+    const take = pickTake(takes, this.lastTake.get(name), Math.random);
+    this.lastTake.set(name, take);
+    const buf = this.buffers.get(take);
+    if (!buf) return;
+    const vary = opts.vary ?? (takes.length > 1 ? 1 : 0.3);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = opts.rate ?? 1;
+    src.playbackRate.value = (opts.rate ?? 1) * (1 + (Math.random() - 0.5) * 0.14 * vary);
     const g = ctx.createGain();
-    g.gain.value = opts.vol ?? 1;
+    g.gain.value = (opts.vol ?? 1) * (this.level.get(take) ?? 1) * (1 + (Math.random() - 0.5) * 0.3 * vary);
     src.connect(g);
     if (opts.to) g.connect(opts.to.input);
     else {
@@ -207,7 +304,7 @@ export class AudioSys {
         g.connect(w).connect(this.reverbSend);
       }
     }
-    src.start();
+    src.start(ctx.currentTime + (opts.at ?? 0));
   }
 
   // ------------------------------------------------------------ synthesis helpers
@@ -257,22 +354,135 @@ export class AudioSys {
 
   // ------------------------------------------------------------ sound effects
 
-  footstep(kind: 'walk' | 'sprint' | 'crouch' | 'land') {
+  /** One footstep: heel and roll, the floor's own grit or ring, now and then loose debris. */
+  footstep(kind: 'walk' | 'sprint' | 'crouch' | 'land', surface: Surface = 'concrete') {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    const vol = kind === 'sprint' ? 0.5 : kind === 'land' ? 0.6 : kind === 'crouch' ? 0.1 : 0.26;
-    const bus = this.wetBus(0.35);
-    this.noiseHit(bus, t, vol, 'bandpass', 500 + Math.random() * 500, 0.9, kind === 'sprint' ? 0.09 : 0.12);
-    this.noiseHit(bus, t + 0.012, vol * 0.5, 'highpass', 3000 + Math.random() * 2000, 0.7, 0.04);
-    this.tone(bus, t, 'sine', 120, 50, vol * 0.6, 0.004, 0.08);
+    const S = SURFACES[surface];
+    const j = () => 0.86 + Math.random() * 0.28;
+    this.foot = -this.foot; // left and right feet land a little differently
+    const vol = (kind === 'sprint' ? 0.5 : kind === 'land' ? 0.62 : kind === 'crouch' ? 0.1 : 0.26) * j() * (this.foot > 0 ? 1 : 0.88);
+    const bus = this.wetBus(surface === 'tile' ? 0.45 : 0.35);
+    const body = S.body * (this.foot > 0 ? 1 : 0.92) * j();
+    const quick = kind === 'sprint' ? 0.75 : 1;
+    this.noiseHit(bus, t, vol, 'bandpass', body, S.q, S.decay * quick);
+    if (kind !== 'land') this.noiseHit(bus, t + (kind === 'sprint' ? 0.035 : 0.075) * j(), vol * 0.42, 'bandpass', body * 1.45, S.q, S.decay * 0.6 * quick);
+    this.noiseHit(bus, t + 0.008, vol * S.grit * j(), 'highpass', S.tick * j(), 0.7, 0.025 + Math.random() * 0.035);
+    if (S.ring) this.tone(bus, t, 'sine', S.ring * j(), S.ring * 0.97, vol * 0.05, 0.002, 0.07);
+    this.tone(bus, t, 'sine', 115 * j(), 48, vol * (kind === 'land' ? 0.9 : 0.55), 0.004, kind === 'land' ? 0.14 : 0.08);
+    if (Math.random() < S.debris * (kind === 'crouch' ? 0.4 : 1)) {
+      const grains = 3 + Math.floor(Math.random() * 5);
+      for (let k = 0; k < grains; k++)
+        this.noiseHit(bus, t + 0.01 + k * (0.008 + Math.random() * 0.016), vol * (0.12 + Math.random() * 0.18), 'highpass', 3500 + Math.random() * 4000, 0.8, 0.008 + Math.random() * 0.012);
+    }
+    if (kind === 'sprint' && Math.random() < 0.35) this.noiseHit(bus, t + 0.05, vol * 0.22, 'bandpass', 1700 * j(), 0.8, 0.12, 0.03); // a scuff
   }
 
+  /** The creature's step: a heavy bare foot, claws on the floor, sometimes a dragging scrape. */
   monsterStep(to: Emitter, loud: number) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this.noiseHit(to.input, t, 0.55 * loud, 'lowpass', 380, 0.8, 0.16);
-    this.tone(to.input, t, 'sine', 75, 38, 0.7 * loud, 0.005, 0.18);
-    this.noiseHit(to.input, t + 0.03, 0.15 * loud, 'bandpass', 2400, 3, 0.05); // claws on concrete
+    const j = () => 0.85 + Math.random() * 0.3;
+    this.noiseHit(to.input, t, 0.55 * loud * j(), 'lowpass', 300 + Math.random() * 180, 0.8, 0.16 * j());
+    this.tone(to.input, t, 'sine', 62 + Math.random() * 24, 36, 0.7 * loud * j(), 0.005, 0.18);
+    const claws = 1 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < claws; k++) this.noiseHit(to.input, t + 0.02 + k * (0.015 + Math.random() * 0.03), 0.13 * loud * j(), 'bandpass', 1900 + Math.random() * 1500, 3, 0.04);
+    if (Math.random() < 0.22) this.noiseHit(to.input, t + 0.06, 0.18 * loud, 'bandpass', 800 + Math.random() * 500, 0.9, 0.28, 0.08);
+  }
+
+  /** Filtered noise with a moving formant and an optional wet rattle: breath, rasps, tearing. */
+  private rasp(dest: AudioNode, t: number, dur: number, vol: number, f0: number, f1: number, rattle: number, q: number) {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = q;
+    bp.frequency.setValueAtTime(f0, t);
+    bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const am = ctx.createGain();
+    am.gain.value = rattle > 0 ? 0.55 : 1;
+    if (rattle > 0) {
+      const lfo = ctx.createOscillator();
+      lfo.type = 'triangle';
+      lfo.frequency.value = rattle;
+      const depth = ctx.createGain();
+      depth.gain.value = 0.45;
+      lfo.connect(depth).connect(am.gain);
+      lfo.start(t);
+      lfo.stop(t + dur + 0.1);
+    }
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.35);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(bp).connect(am).connect(g).connect(dest);
+    src.start(t, Math.random() * 1.2, dur + 0.1);
+  }
+
+  /** The creature breathing: a wet, rattling inhale and exhale. Faster and harsher in the chase. */
+  creatureBreath(to: Emitter, hard: boolean) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const k = 0.85 + Math.random() * 0.3;
+    const inhale = (hard ? 0.32 : 0.7) * k;
+    const exhale = (hard ? 0.5 : 1.15) * k;
+    this.rasp(to.input, t, inhale, hard ? 0.2 : 0.12, 520 * k, 950 * k, Math.random() < 0.4 ? 30 : 0, 2.6);
+    this.rasp(to.input, t + inhale + 0.04, exhale, hard ? 0.34 : 0.2, 430 * k, 250 * k, 20 + Math.random() * 20, 1.8);
+    this.rasp(to.input, t + inhale + 0.04, exhale * 0.8, hard ? 0.1 : 0.06, 1500 * k, 900 * k, 0, 4);
+  }
+
+  /** Claws cutting the air as it strikes. */
+  swipe(to: Emitter) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 1.3;
+    f.frequency.setValueAtTime(500, t);
+    f.frequency.exponentialRampToValueAtTime(3400 + Math.random() * 1200, t + 0.12);
+    f.frequency.exponentialRampToValueAtTime(700, t + 0.28);
+    const g = ctx.createGain();
+    this.env(g, t, 0.55, 0.1, 0.2);
+    src.connect(f).connect(g).connect(to.input);
+    src.start(t, Math.random(), 0.4);
+  }
+
+  /** A blow landing on the player: a dull thump through the body and a wet crack. */
+  impact() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const bus = this.wetBus(0.25);
+    this.tone(bus, t, 'sine', 75, 32, 1.0, 0.003, 0.3);
+    this.noiseHit(bus, t, 0.8, 'lowpass', 240, 1, 0.22);
+    for (let k = 0; k < 4; k++) this.noiseHit(bus, t + 0.01 + k * 0.012 * Math.random(), 0.25, 'bandpass', 1200 + Math.random() * 1500, 2.5, 0.03);
+    this.rasp(bus, t + 0.03, 0.25, 0.2, 900, 400, 45, 1.5);
+  }
+
+  /** Tearing at a body: irregular wet rips over a low squelch. */
+  tear(to: Emitter) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    let at = t;
+    const rips = 5 + Math.floor(Math.random() * 5);
+    for (let k = 0; k < rips; k++) {
+      this.noiseHit(to.input, at, 0.18 + Math.random() * 0.2, 'bandpass', 700 + Math.random() * 1800, 2 + Math.random() * 3, 0.03 + Math.random() * 0.05);
+      at += 0.03 + Math.random() * 0.09;
+    }
+    this.rasp(to.input, t, 0.5, 0.25, 260, 140, 35, 2);
+    this.tone(to.input, t, 'sine', 140, 70, 0.25, 0.01, 0.35);
+  }
+
+  /** The player's heart giving out: a few last beats, each slower and fainter. */
+  heartStop() {
+    let at = 0.15;
+    for (let k = 0; k < 4; k++) {
+      this.play('heartbeat', { vol: 0.9 - k * 0.2, rate: 1.02 - k * 0.08, at, vary: 0 });
+      at += 0.75 + k * 0.45;
+    }
   }
 
   keyChime() {
@@ -300,8 +510,8 @@ export class AudioSys {
   click() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this.noiseHit(this.sfx, t, 0.25, 'bandpass', 3500, 3, 0.025);
-    this.tone(this.sfx, t, 'square', 1800, 900, 0.03, 0.001, 0.02);
+    this.noiseHit(this.uiBus, t, 0.25, 'bandpass', 3500, 3, 0.025);
+    this.tone(this.uiBus, t, 'square', 1800, 900, 0.03, 0.001, 0.02);
   }
 
   doorLocked(to: Emitter | null) {
@@ -383,7 +593,7 @@ export class AudioSys {
   }
 
   heartbeat(vol: number, rate: number) {
-    this.play('heartbeat', { vol, rate });
+    this.play('heartbeat', { vol, rate, vary: 0.15 });
   }
 
   // ------------------------------------------------------------ positional one-shots and scares
@@ -550,12 +760,13 @@ export class AudioSys {
     lp.Q.value = 2;
     const dg = ctx.createGain();
     dg.gain.value = 0.05;
-    for (const f of [41.2, 41.7, 61.9]) {
+    for (const f of DRONES[0]) {
       const o = ctx.createOscillator();
       o.type = 'sawtooth';
       o.frequency.value = f;
       o.connect(lp);
       o.start(t);
+      this.drone.push(o);
     }
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.05;
@@ -618,36 +829,259 @@ export class AudioSys {
     air.connect(af).connect(ag).connect(this.amb);
     air.start(t);
 
+    // The drone never sits still: every minute or so it slides to another low, uneasy chord.
+    let chord = 0;
+    const drift = () => {
+      if (!this.ctx) return;
+      chord = (chord + 1 + Math.floor(Math.random() * (DRONES.length - 1))) % DRONES.length;
+      const now = this.ctx.currentTime;
+      this.drone.forEach((o, i) => o.frequency.setTargetAtTime(DRONES[chord][i], now, 6));
+      lfo.frequency.setTargetAtTime(0.03 + Math.random() * 0.06, now, 4);
+      af.frequency.setTargetAtTime(300 + Math.random() * 300, now, 5);
+      this.ambTimers.push(window.setTimeout(drift, 40000 + Math.random() * 40000));
+    };
+
+    // Water: single drips at their own pace.
     const drip = () => {
       if (!this.ctx) return;
-      const now = this.ctx.currentTime;
-      const p = this.ctx.createStereoPanner();
-      p.pan.value = Math.random() * 2 - 1;
-      const g = this.ctx.createGain();
-      g.gain.value = 0.5 + Math.random() * 0.5;
-      p.connect(g).connect(this.amb);
-      const w = this.ctx.createGain();
-      w.gain.value = 0.9;
-      g.connect(w).connect(this.reverbSend);
-      const f = 1400 + Math.random() * 1600;
-      this.tone(p, now, 'sine', f, f * 0.45, 0.06, 0.002, 0.07);
+      if (!this.hushed)
+        this.distant(Math.random() * 2 - 1, 0.5 + Math.random() * 0.5, 0.9, (dest, now) => {
+          const f = 1400 + Math.random() * 1600;
+          this.tone(dest, now, 'sine', f, f * 0.45, 0.06, 0.002, 0.07);
+        });
       this.ambTimers.push(window.setTimeout(drip, 900 + Math.random() * 4200));
     };
-    const clank = () => {
+
+    // Everything else the place does, somewhere off in the dark. Never the same thing twice running.
+    let last = -1;
+    const event = () => {
       if (!this.ctx) return;
-      const now = this.ctx.currentTime;
-      const p = this.ctx.createStereoPanner();
-      p.pan.value = Math.random() * 2 - 1;
-      const g = this.ctx.createGain();
-      g.gain.value = 0.12;
-      p.connect(g);
-      g.connect(this.reverbSend);
-      g.connect(this.amb);
-      const base = 120 + Math.random() * 180;
-      for (const r of [1, 2.3, 3.9, 5.2]) this.tone(p, now, 'sine', base * r, base * r * 0.99, 0.3 / r, 0.003, 2.2 / Math.sqrt(r));
-      this.noiseHit(p, now, 0.3, 'bandpass', 900, 2, 0.15);
-      this.ambTimers.push(window.setTimeout(clank, 14000 + Math.random() * 26000));
+      if (!this.hushed) {
+        let k = Math.floor(Math.random() * AMBIENT_EVENTS.length);
+        if (k === last) k = (k + 1) % AMBIENT_EVENTS.length;
+        last = k;
+        this[AMBIENT_EVENTS[k]]();
+      }
+      this.ambTimers.push(window.setTimeout(event, 6000 + Math.random() * 12000));
     };
-    this.ambTimers.push(window.setTimeout(drip, 1200), window.setTimeout(clank, 9000));
+    this.ambTimers.push(window.setTimeout(drip, 1200), window.setTimeout(event, 7000), window.setTimeout(drift, 30000));
+  }
+
+  /** A sound placed somewhere off to the side, softened by distance and soaked in the tunnel reverb. */
+  private distant(pan: number, vol: number, wet: number, fn: (dest: AudioNode, now: number) => void, muffle = 0) {
+    const ctx = this.ctx!;
+    const p = ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = muffle ? 4200 - muffle * 3600 : 18000;
+    const g = ctx.createGain();
+    g.gain.value = vol;
+    p.connect(lp).connect(g).connect(this.amb);
+    const w = ctx.createGain();
+    w.gain.value = wet;
+    g.connect(w).connect(this.reverbSend);
+    fn(p, ctx.currentTime);
+    window.setTimeout(() => p.disconnect(), 12000);
+  }
+
+  private side = () => (Math.random() < 0.5 ? -1 : 1) * (0.3 + Math.random() * 0.7);
+
+  /** Metal knocked somewhere: a pipe, a railing. */
+  private clank() {
+    this.distant(this.side(), 0.12, 1, (dest, now) => {
+      const base = 120 + Math.random() * 180;
+      for (const r of [1, 2.3, 3.9, 5.2]) this.tone(dest, now, 'sine', base * r, base * r * 0.99, 0.3 / r, 0.003, 2.2 / Math.sqrt(r));
+      this.noiseHit(dest, now, 0.3, 'bandpass', 900, 2, 0.15);
+    });
+  }
+
+  /** Old pipes groaning under pressure. */
+  private pipeGroan() {
+    this.distant(this.side(), 0.5, 1.1, (dest, now) => {
+      const ctx = this.ctx!;
+      const dur = 2.2 + Math.random() * 2;
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      const f = 48 + Math.random() * 30;
+      o.frequency.setValueAtTime(f, now);
+      o.frequency.linearRampToValueAtTime(f * (0.8 + Math.random() * 0.5), now + dur);
+      const wob = ctx.createOscillator();
+      wob.frequency.value = 3 + Math.random() * 4;
+      const wg = ctx.createGain();
+      wg.gain.value = f * 0.06;
+      wob.connect(wg).connect(o.frequency);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 260 + Math.random() * 200;
+      bp.Q.value = 7;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.16, now + dur * 0.4);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      o.connect(bp).connect(g).connect(dest);
+      o.start(now);
+      wob.start(now);
+      o.stop(now + dur + 0.1);
+      wob.stop(now + dur + 0.1);
+    }, 0.4);
+  }
+
+  /** A run of drips: a leak somewhere close to a wall. */
+  private trickle() {
+    this.distant(this.side(), 0.6, 0.8, (dest, now) => {
+      let at = now;
+      const n = 8 + Math.floor(Math.random() * 10);
+      for (let k = 0; k < n; k++) {
+        const f = 1800 + Math.random() * 1800;
+        this.tone(dest, at, 'sine', f, f * 0.5, 0.04 + Math.random() * 0.03, 0.002, 0.05);
+        at += 0.05 + Math.random() * 0.12;
+      }
+    });
+  }
+
+  /** Something knocking, slow and deliberate, far off. */
+  private knocks() {
+    this.distant(this.side(), 0.55, 1.3, (dest, now) => {
+      const n = 2 + Math.floor(Math.random() * 3);
+      const wood = Math.random() < 0.5;
+      let at = now;
+      for (let k = 0; k < n; k++) {
+        this.noiseHit(dest, at, 0.5, 'lowpass', wood ? 500 : 900, 1.2, 0.08);
+        this.tone(dest, at, 'sine', wood ? 110 : 190, wood ? 80 : 170, 0.35, 0.002, wood ? 0.12 : 0.5);
+        at += 0.35 + Math.random() * 0.3;
+      }
+    }, 0.6);
+  }
+
+  /** Rats running along the wall, and a squeak. */
+  private rats() {
+    const from = this.side();
+    this.distant(0, 0.35, 0.5, (dest, now) => {
+      const ctx = this.ctx!;
+      const p = ctx.createStereoPanner();
+      p.pan.setValueAtTime(from, now);
+      p.pan.linearRampToValueAtTime(-from * 0.6, now + 1.4);
+      p.connect(dest);
+      const n = 12 + Math.floor(Math.random() * 12);
+      for (let k = 0; k < n; k++) this.noiseHit(p, now + k * (0.04 + Math.random() * 0.05), 0.15 + Math.random() * 0.15, 'highpass', 3500 + Math.random() * 3000, 1, 0.012);
+      for (let k = 0; k < 1 + Math.floor(Math.random() * 2); k++) {
+        const at = now + 0.3 + Math.random() * 0.9;
+        const f = 3600 + Math.random() * 1800;
+        this.tone(p, at, 'sine', f, f * 1.25, 0.05, 0.01, 0.09);
+      }
+    });
+  }
+
+  /** Air pushed through the tunnels. */
+  private gust() {
+    this.distant(this.side() * 0.5, 0.6, 0.6, (dest, now) => {
+      const ctx = this.ctx!;
+      const dur = 3 + Math.random() * 3;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 0.9;
+      bp.frequency.setValueAtTime(220, now);
+      bp.frequency.linearRampToValueAtTime(480 + Math.random() * 300, now + dur * 0.5);
+      bp.frequency.linearRampToValueAtTime(200, now + dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.09, now + dur * 0.45);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(bp).connect(g).connect(dest);
+      src.start(now);
+      src.stop(now + dur + 0.1);
+    });
+  }
+
+  /** A hanging chain set swinging. */
+  private chain() {
+    this.distant(this.side(), 0.25, 1, (dest, now) => {
+      let at = now;
+      const n = 5 + Math.floor(Math.random() * 6);
+      for (let k = 0; k < n; k++) {
+        const f = 1800 + Math.random() * 2600;
+        this.tone(dest, at, 'sine', f, f * 0.995, 0.06, 0.002, 0.25);
+        this.tone(dest, at, 'sine', f * 1.53, f * 1.52, 0.03, 0.002, 0.15);
+        this.noiseHit(dest, at, 0.12, 'highpass', 4000, 1, 0.02);
+        at += 0.06 + Math.random() * 0.22;
+      }
+    }, 0.3);
+  }
+
+  /** A door on old hinges, swinging somewhere you cannot see. */
+  private creak() {
+    this.distant(this.side(), 0.3, 1.2, (dest, now) => {
+      const ctx = this.ctx!;
+      const dur = 1 + Math.random() * 1.4;
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      const f = 70 + Math.random() * 60;
+      o.frequency.setValueAtTime(f, now);
+      o.frequency.linearRampToValueAtTime(f * (1.2 + Math.random() * 0.6), now + dur);
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 6 + Math.random() * 8;
+      const lg = ctx.createGain();
+      lg.gain.value = 10 + Math.random() * 10;
+      lfo.connect(lg).connect(o.frequency);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 600 + Math.random() * 500;
+      bp.Q.value = 8;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.exponentialRampToValueAtTime(0.3, now + 0.2);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      o.connect(bp).connect(g).connect(dest);
+      o.start(now);
+      lfo.start(now);
+      o.stop(now + dur + 0.1);
+      lfo.stop(now + dur + 0.1);
+    }, 0.5);
+  }
+
+  /** Heavy steps somewhere above or beyond the walls, slowing, then stopping. */
+  private farSteps() {
+    this.distant(this.side() * 0.6, 0.45, 1.2, (dest, now) => {
+      let at = now;
+      const n = 4 + Math.floor(Math.random() * 4);
+      for (let k = 0; k < n; k++) {
+        this.noiseHit(dest, at, 0.5, 'lowpass', 220, 1, 0.14);
+        this.tone(dest, at, 'sine', 60, 35, 0.5, 0.004, 0.16);
+        at += 0.55 + k * 0.08 + Math.random() * 0.1;
+      }
+    }, 0.85);
+  }
+
+  /** Something dropped: a bottle, a can, rolling away. */
+  private debris() {
+    this.distant(this.side(), 0.3, 0.9, (dest, now) => {
+      const glass = Math.random() < 0.5;
+      const base = glass ? 2400 + Math.random() * 1500 : 700 + Math.random() * 500;
+      this.tone(dest, now, 'sine', base, base * 0.98, 0.12, 0.002, glass ? 0.4 : 0.2);
+      this.noiseHit(dest, now, 0.3, 'bandpass', base, 3, 0.05);
+      let at = now + 0.15;
+      for (let k = 0; k < 6; k++) {
+        this.tone(dest, at, 'sine', base * (1 + Math.random() * 0.05), base, 0.05 * (1 - k / 6), 0.002, 0.08);
+        at += 0.12 + k * 0.04 + Math.random() * 0.05;
+      }
+    }, 0.3);
   }
 }
+
+/** The ambience bus level while the maze is live. */
+const AMB_LEVEL = 0.9;
+
+/** The ambient drone's chords (three detuned voices each), all low and unresolved. */
+const DRONES: number[][] = [
+  [41.2, 41.7, 61.9],
+  [38.9, 39.3, 58.3],
+  [43.65, 44.1, 61.7],
+  [36.7, 37.1, 55.4],
+  [41.2, 41.6, 58.3],
+];
+
+const AMBIENT_EVENTS = ['clank', 'pipeGroan', 'trickle', 'knocks', 'rats', 'gust', 'chain', 'creak', 'farSteps', 'debris'] as const;

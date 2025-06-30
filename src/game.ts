@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { MONSTER, NOISE, PLAYER, RUN, TUTORIAL_THREAT, WORLD, levelSpec, type Threat } from './config';
 import { CreatureModel } from './entities/creature';
-import { Monster, type MonsterCtx, type MonsterSound, type PlayerView } from './entities/monster';
+import { Monster, type MonsterCtx, type MonsterSound, type MonsterVoice, type PlayerView } from './entities/monster';
 import { Player, type BlinkSpot } from './entities/player';
 import { Dust } from './render/dust';
 import { Post } from './render/post';
@@ -22,7 +22,7 @@ import { buildMazeMeshes, buildPipes, type ZoneSurface } from './world/mazeMesh'
 import { Field } from './world/nav';
 import { ExitDoor, KeyItem, Pickup, buildDecals, buildLamps, buildLampsAt, lampLevel, lampLive, setGlowTexture, type Lamp, type PickupKind } from './world/props';
 import * as TX from './world/textures';
-import { assignZones, tileZone } from './world/zones';
+import { ZONE_KINDS, assignZones, tileZone } from './world/zones';
 
 type State = 'title' | 'playing' | 'paused' | 'dying' | 'dead' | 'escaping' | 'won';
 type Mode = 'run' | 'tutorial';
@@ -34,7 +34,7 @@ interface LevelStats {
   blinks: number;
 }
 
-const SOUND_VOL: Record<MonsterSound, number> = { roar_spot: 1, growl_ambush: 0.9, growl_lurk: 0.75, growl_search: 0.8, growl_warn: 0.8, bite: 1 };
+const VOICE_VOL: Record<MonsterVoice, number> = { roar_spot: 1, growl_ambush: 0.9, growl_lurk: 0.75, growl_search: 0.8, growl_warn: 0.8, bite: 1, growl_feed: 0.85 };
 
 
 export class Game {
@@ -761,7 +761,8 @@ export class Game {
   /** Everything shared by a fresh level and the tutorial once the world exists. */
   private beginPlay(diff: Threat) {
     this.player.onStep = (kind, noise) => {
-      this.audio.footstep(kind);
+      const c = this.maze.cellOf(this.player.x, this.player.z);
+      this.audio.footstep(kind, ZONE_KINDS[this.zones[c.cy * this.maze.cw + c.cx]] ?? 'concrete');
       this.noise(noise);
     };
     this.doorEmitter = this.audio.emitter();
@@ -786,7 +787,7 @@ export class Game {
       others: this.monsters,
       rnd: () => this.rng.next(),
       hitPlayer: (m) => this.hitPlayer(m),
-      sound: (m, s) => this.audio.play(s, { to: this.emitters.get(m), vol: SOUND_VOL[s] }),
+      sound: (m, s) => this.creatureSound(m, s),
       step: (m, loud) => {
         const e = this.emitters.get(m);
         if (e) this.audio.monsterStep(e, loud);
@@ -806,6 +807,7 @@ export class Game {
     this.input.enabled = true;
     this.input.reset();
     this.audio.resume();
+    this.audio.duck(1, 0.3);
     this.input.requestLock();
   }
 
@@ -837,6 +839,7 @@ export class Game {
     this.input.enabled = false;
     this.audio.resume();
     this.audio.setTension(0);
+    this.audio.duck(1, 0.6);
     this.ui.fade(0);
     this.buildTitleScene();
     this.showRecords();
@@ -853,6 +856,7 @@ export class Game {
       p.shake = 1;
       p.react(m.x, m.z);
       this.knockTorch();
+      this.audio.impact();
       this.audio.play('hurt', { vol: 0.9 });
       this.ui.hurt();
       this.hurtFx = 1;
@@ -862,6 +866,7 @@ export class Game {
     if (!p.hurt()) return false;
     p.react(m.x, m.z);
     this.knockTorch();
+    this.audio.impact();
     this.audio.play('hurt', { vol: 0.9 });
     this.ui.hurt();
     this.hurtFx = 1;
@@ -871,6 +876,7 @@ export class Game {
     if (!this.player.alive) {
       m.killed();
       this.dropTorch(m);
+      this.audio.heartStop();
       this.state = 'dying';
       this.stateT = 0;
       this.aiming = false;
@@ -879,6 +885,26 @@ export class Game {
       this.ui.prompt(null);
     } else this.ui.toast(this.player.hp === 1 ? 'One more and you are dead.' : 'Run.', 'warn', 1600);
     return true;
+  }
+
+  /** A creature's voice or body sound, from its own emitter. Breathing only carries a short way. */
+  private creatureSound(m: Monster, s: MonsterSound) {
+    const e = this.emitters.get(m);
+    if (!e) return;
+    switch (s) {
+      case 'breath':
+      case 'breath_hard':
+        if (Math.hypot(m.x - this.player.x, m.z - this.player.z) < 16) this.audio.creatureBreath(e, s === 'breath_hard');
+        return;
+      case 'swipe':
+        this.audio.swipe(e);
+        return;
+      case 'tear':
+        this.audio.tear(e);
+        return;
+      default:
+        this.audio.play(s, { to: e, vol: VOICE_VOL[s] });
+    }
   }
 
   /** 0..1: how squarely the torch beam is on a point, and whether it can reach it. */
@@ -1282,7 +1308,8 @@ export class Game {
       if (audible > 0.02) this.audio.heartbeat(audible * 0.95, 1 + (this.bpm - 70) / 380);
     };
     this.ui.fx(dt, p.alive ? fear * (seen ? 1 : 0.55) : 0, p.hp === 1 && p.alive, this.beatPulse);
-    const nerves = p.alive ? Math.max(fear * (seen ? 1 : 0.6), THREE.MathUtils.smoothstep(this.bpm, 95, 170) * 0.7) : 0.3;
+    const over = this.state === 'dead' || this.state === 'won';
+    const nerves = over ? 0 : p.alive ? Math.max(fear * (seen ? 1 : 0.6), THREE.MathUtils.smoothstep(this.bpm, 95, 170) * 0.7) : 0.3;
     this.fearFx += (nerves - this.fearFx) * (1 - Math.exp(-3 * dt));
     this.audio.setTension(this.fearFx);
     this.warp = Math.max(0, this.warp - dt * 3.2);
@@ -1566,6 +1593,9 @@ export class Game {
 
   private die() {
     this.state = 'dead';
+    // The maze goes quiet behind the result: nothing keeps playing under it but a faint drone.
+    this.audio.duck(0, 2.4, 0.3);
+    this.audio.setTension(0);
     this.input.exitLock();
     this.input.enabled = false;
     this.ui.hud(false);
@@ -1604,6 +1634,7 @@ export class Game {
     this.ui.prompt(null);
     this.ui.map(false);
     this.ui.fade(1, true);
+    this.audio.duck(0.15, 1.2);
   }
 
   private escaped() {

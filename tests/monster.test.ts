@@ -68,6 +68,35 @@ describe('monster AI', () => {
     expect(t).toBeLessThan(20);
   });
 
+  it('goes quiet over a body: a few bites, then nothing, however long the death screen stays up', () => {
+    const { m, ctx, player } = setup(3);
+    const heard: [number, string][] = [];
+    let now = 0;
+    ctx.sound = (_m, s) => heard.push([now, s]);
+    m.x = player.x + 1;
+    m.z = player.z;
+    player.alive = false;
+    m.killed();
+    for (; now < 60; now += 1 / 30) m.update(1 / 30, ctx);
+    expect(heard.length).toBeGreaterThan(0);
+    expect(heard.length).toBeLessThanOrEqual(4);
+    expect(heard.every(([t]) => t < 6)).toBe(true);
+    expect(heard.filter(([, s]) => s === 'bite').length).toBe(1);
+  });
+
+  it('breathes between growls, and harder in the chase', () => {
+    const { m, ctx, field, player } = setup(5);
+    const heard: string[] = [];
+    ctx.sound = (_m, s) => heard.push(s);
+    run(m, ctx, 30);
+    expect(heard).toContain('breath');
+    heard.length = 0;
+    m.hear(player.x, player.z, 999, field.at(m.x, m.z), ctx);
+    run(m, ctx, 90, () => m.state === 'chase');
+    run(m, ctx, 6);
+    expect(heard).toContain('breath_hard');
+  });
+
   it('a frozen monster stays put, then searches', () => {
     const { m, ctx } = setup(9);
     m.stun();
