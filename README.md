@@ -74,6 +74,7 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
 - It keeps a slow "hunter instinct" that drifts it toward you over time, so hiding forever does not work.
 - Attacks have a wind-up and can be dodged. It keeps arm's length when it strikes, and never walks through you or stands inside you.
 - When it hits you, you are knocked back and stagger, your view is wrenched toward it, and the torch swings in your hand and cuts out for a moment.
+- After a hit you get a fair chance to get away. For 3 seconds nothing can hurt you and you can sprint without tiring. The creature that hit you will not strike again for 5 seconds: it stalks you from a couple of metres away, moving at half speed at first and picking up again over the last 2 seconds. However deep the level, a chasing creature is never faster than you at a sprint.
 - If it kills you, the torch falls from your hand. You end up on your back on the floor, looking up at it as it crouches over you, lit from below by the torch on the ground.
 - Its eye colour tells you its mood: amber means it is wandering, orange means it is searching, and red means it is coming for you.
 

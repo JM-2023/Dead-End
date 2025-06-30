@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Threat } from '../src/config';
+import { MONSTER, PLAYER, type Threat } from '../src/config';
 import { Monster, type MonsterCtx, type PlayerView } from '../src/entities/monster';
 import { RNG } from '../src/rng';
 import { Maze } from '../src/world/maze';
@@ -95,6 +95,64 @@ describe('monster AI', () => {
     run(m, ctx, 90, () => m.state === 'chase');
     run(m, ctx, 6);
     expect(heard).toContain('breath_hard');
+  });
+
+  it('after landing a blow it backs off and waits before it can strike again', () => {
+    const { m, ctx, player } = setup(3);
+    const hits: number[] = [];
+    const gaps: number[] = [];
+    let now = 0;
+    ctx.hitPlayer = () => {
+      hits.push(now);
+      return true;
+    };
+    m.x = player.x + 1.4;
+    m.z = player.z;
+    m.hear(player.x, player.z, 999, 1, ctx);
+    // The player just stands there, the worst case: the blows still come several seconds apart.
+    for (; now < 20; now += 1 / 30) {
+      m.update(1 / 30, ctx);
+      if (hits.length === 1 && now - hits[0] > MONSTER.recoverHit + 1 && now - hits[0] < MONSTER.sated - 0.5) gaps.push(Math.hypot(m.x - player.x, m.z - player.z));
+    }
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < hits.length; i++) {
+      expect(hits[i] - hits[i - 1]).toBeGreaterThanOrEqual(MONSTER.sated);
+      expect(hits[i] - hits[i - 1]).toBeLessThan(MONSTER.sated + 1.5);
+    }
+    // While sated it stalks from out of reach rather than standing in the player's face.
+    expect(Math.min(...gaps)).toBeGreaterThan(MONSTER.attackRange);
+  });
+
+  it('moves slowly right after a blow, then picks up again', () => {
+    const { m, ctx, player } = setup(3);
+    m.x = player.x + 1.4;
+    m.z = player.z;
+    m.hear(player.x, player.z, 999, 1, ctx);
+    run(m, ctx, 5, () => m.sated);
+    expect(m.sated).toBe(true);
+    ctx.hitPlayer = () => false; // invulnerable from here on, so it cannot land a second blow
+    expect(m.satedPace).toBeCloseTo(MONSTER.satedSpeed);
+    run(m, ctx, MONSTER.sated - MONSTER.satedEase / 2);
+    expect(m.satedPace).toBeGreaterThan(MONSTER.satedSpeed);
+    expect(m.satedPace).toBeLessThan(1);
+    run(m, ctx, MONSTER.satedEase);
+    expect(m.sated).toBe(false);
+    expect(m.satedPace).toBe(1);
+  });
+
+  it('is never faster than a sprinting player, even at its most dangerous', () => {
+    const { m, ctx, field, player } = setup(7);
+    ctx.diff = { speed: 1.12, sight: 1.3, hunt: 2 };
+    ctx.speedBoost = 1 + 6 * MONSTER.perKeyBoost;
+    m.hear(player.x, player.z, 999, field.at(m.x, m.z), ctx);
+    let fastest = 0;
+    for (let t = 0; t < 40 && m.state !== 'attack'; t += 1 / 30) {
+      const [x, z] = [m.x, m.z];
+      m.update(1 / 30, ctx);
+      if (m.state === 'chase') fastest = Math.max(fastest, Math.hypot(m.x - x, m.z - z) * 30);
+    }
+    expect(fastest).toBeGreaterThan(MONSTER.chaseMax * 0.9);
+    expect(fastest).toBeLessThan(PLAYER.sprint);
   });
 
   it('a frozen monster stays put, then searches', () => {

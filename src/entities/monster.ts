@@ -78,6 +78,8 @@ export class Monster {
   private search: P2 = { x: 0, z: 0 };
   private struck = false;
   private recoverFor = 1;
+  /** Seconds left before it may strike again, after landing a blow. */
+  private satedT = 0;
   private bestLeft = Infinity;
   private stuckT = 0;
   private ctx: MonsterCtx | null = null;
@@ -91,6 +93,16 @@ export class Monster {
     this.huntT = 20 + rnd() * 10;
     this.model.onStep = (loud) => this.ctx?.step(this, loud * Math.min(1, this.vel / 3 + 0.3));
     this.sync();
+  }
+
+  /** Speed factor while sated: satedSpeed at first, back to 1 as the window runs out. */
+  get satedPace(): number {
+    return 1 - (1 - MONSTER.satedSpeed) * Math.min(1, this.satedT / MONSTER.satedEase);
+  }
+
+  /** It landed a blow recently and will not strike again yet. */
+  get sated(): boolean {
+    return this.satedT > 0;
   }
 
   get hunting(): boolean {
@@ -218,6 +230,7 @@ export class Monster {
   update(dt: number, ctx: MonsterCtx) {
     this.ctx = ctx;
     this.stateT += dt;
+    this.satedT = Math.max(0, this.satedT - dt);
     const p = ctx.player;
     const dx = p.x - this.x;
     const dz = p.z - this.z;
@@ -284,15 +297,20 @@ export class Monster {
           this.enterSearch(this.x, this.z, ctx);
           break;
         }
-        speed = MONSTER.chase * sp * ctx.speedBoost;
+        speed = Math.min(MONSTER.chaseMax, MONSTER.chase * sp * ctx.speedBoost);
         if (!this.sees) this.lostT += dt;
         if (this.lostT > MONSTER.loseTime) {
           this.investigate(this.lastSeen.x, this.lastSeen.z, true);
           break;
         }
-        if (this.sees && ctx.maze.sweepClear(this.x, this.z, p.x, p.z, MONSTER.radius * 0.9)) direct = p;
+        // Still sated from its last blow: it stalks at a distance rather than closing in, and gives
+        // ground if it is too close, so a cornered player has room to slip past.
+        if (this.satedT > 0 && this.sees && dist < MONSTER.holdOff) {
+          face = p;
+          if (dist < MONSTER.holdOff - 0.3) backoff = 0.9;
+        } else if (this.sees && ctx.maze.sweepClear(this.x, this.z, p.x, p.z, MONSTER.radius * 0.9)) direct = p;
         else useField = ctx.playerField;
-        if (dist <= MONSTER.attackRange && this.los) {
+        if (dist <= MONSTER.attackRange && this.los && this.satedT <= 0) {
           this.set('attack');
           this.struck = false;
           this.say(ctx, 'bite');
@@ -322,6 +340,7 @@ export class Monster {
           const stillThere = Math.hypot(p.x - this.x, p.z - this.z) <= MONSTER.hitRange && ctx.maze.lineClear(this.x, this.z, p.x, p.z);
           const hit = stillThere && ctx.hitPlayer(this);
           this.recoverFor = hit ? MONSTER.recoverHit : MONSTER.recoverMiss;
+          if (hit) this.satedT = MONSTER.sated;
         }
         if (this.stateT >= total) this.set('recover');
         break;
@@ -395,6 +414,9 @@ export class Monster {
         break;
       }
     }
+
+    // After a blow it moves slowly at first, then picks up again toward the end of the sated window.
+    if (this.satedT > 0 && this.state !== 'attack' && this.state !== 'feed') speed *= this.satedPace;
 
     // ---- breathing, between growls; quicker and harsher when it is after you
     this.quietT += dt;

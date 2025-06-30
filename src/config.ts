@@ -23,7 +23,7 @@ export const PLAYER = {
   blinkDist: 5.5, // enough to pass through one wall (cell centre to cell centre is 4 m)
   blinkMin: 0.8,
   blinkCooldown: 10,
-  invuln: 2.2, // seconds after a hit (original: 10 s)
+  invuln: 3.0, // seconds after a hit, against every creature (original: 10 s)
   adrenaline: 3.0, // seconds of free sprint after being hurt
   batteryDrain: 1 / 240, // full battery lasts ~4 min
   interactRange: 2.4,
@@ -47,6 +47,7 @@ export const MONSTER = {
   patrol: 1.7,
   investigate: 2.8,
   chase: 4.35,
+  chaseMax: 5.0, // m/s: never faster than a sprinting player (5.3), however deep the level or many the keys
   perKeyBoost: 0.035, // +3.5 % chase speed per collected key
   turnRate: 7,
   attackRange: 1.6,
@@ -56,6 +57,11 @@ export const MONSTER = {
   windup: 0.42,
   recoverHit: 1.6,
   recoverMiss: 0.75,
+  // After landing a blow it is sated for a while, which gives the player a fair chance to get away:
+  sated: 5.0, // seconds before the same creature can strike again
+  satedSpeed: 0.5, // how fast it moves at first, as a fraction of its usual speed...
+  satedEase: 2.0, // ...regaining full speed over the last seconds of that window
+  holdOff: 2.6, // and it stalks at this distance instead of closing in
   roarTime: 1.05,
   sight: 17, // flashlight on
   sightDark: 8.5, // flashlight off
