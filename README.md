@@ -8,6 +8,10 @@ The production build is a **single self-contained HTML file** (about 1.5 MB). Sc
 
 ## Play
 
+[Play Dead End in your browser](https://jm-2023.github.io/Dead-End/). Choose **Tutorial** to learn the controls or **Enter the maze** to start a ranked run.
+
+To run it locally:
+
 ```bash
 npm install
 npm run dev
