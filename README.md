@@ -98,7 +98,7 @@ If the browser refuses pointer lock (some embedded frames do), the game switches
 - The light is the flashlight and old fittings: tired twin-tube fluorescents with louvre grilles (some hanging on chains, some with a dead or dangling tube) and bare bulbs in wire cages. All of them give plain warm or neutral white, and many flicker or are dying. There are no coloured glows.
 - Keys and supplies are real objects lying on the floor. They glint when your torch beam crosses them.
 - The exit has a caged work lamp over it, which stutters while the door is locked and burns steady once it opens.
-- In first person you see your own hand holding the torch. It sways with your stride, lags behind fast turns, and is lit only by the light bouncing back from where the beam lands.
+- In first person you see your own hand holding the torch. It sways with your stride and lags behind fast turns. In Photoreal, it picks up the colour and shadows of nearby lamps and the light returning from the torch beam.
 - The flashlight has an auto-iris, like a real eye. It dims when the beam lands on something close, so a wall or a face right in front of you is not blown out.
 - Props have bevelled edges and soft contact shadows where they meet the floor. Bodies under sheets and body bags are sculpted, not built from boxes.
 - A post pass adds tone mapping, colour grading, chromatic fringing, a blink warp, a fear wobble, a hurt flash and film grain. In Photoreal it also adds ambient occlusion and bloom (see below). Exponential fog and drifting dust in the beam limit how far you can see.
@@ -113,10 +113,11 @@ Three graphics levels can be switched at any time in Settings, and take effect a
 - **Normal (default):** the standard look, tuned to run cool.
 - **Photoreal:** adds on top of Normal:
   - Ambient occlusion (soft darkening where surfaces meet) and a gentle bloom on bright bulbs.
-  - Parallax relief: bricks, tiles, seams and cracks have real depth as you walk past them.
-  - Fine surface detail on walls, floors and props, wet patches on the floors and damp streaks on the walls that catch the light.
-  - The torch projects a real beam pattern: a hot centre, the reflector's ring and a dirty lens. Light from where the beam lands spills back into the corridor.
-  - The nearest lamp casts shadows, and walls block its light.
+  - Chipped blocks, recessed mortar and tile joints show relief and shade their recesses as the beam moves across them.
+  - Damp surfaces darken. Standing water reflects visible parts of the corridor, with stronger reflections when viewed at a shallow angle.
+  - The torch projects its reflector and lens pattern. Light that strikes the walls, floor or ceiling spills back into the room with the colour of that surface.
+  - Up to three nearby lamps cast shadows across walls, props and the hand holding the torch. Fluorescent fittings spread light along the length of their tubes.
+  - Finger joints and nail beds respond differently to a lamp. Fingers cast contact shadows onto the cut metal grip, and the worn aluminium rims catch narrow highlights as you turn.
   - The creature's skin is wrinkled and blotched, with a faint damp sheen.
 
 To keep the machine cool, the game never draws more frames than it needs:
@@ -125,7 +126,7 @@ To keep the machine cool, the game never draws more frames than it needs:
 - Each quality level has a pixel budget, so a large or very sharp screen does not multiply the work.
 - In Photoreal, the resolution lowers itself if the GPU cannot keep up, and recovers when it can.
 
-As a rough guide, on an Apple M4 Max with a 1280 x 720 window on a Retina screen (Photoreal draws 2560 x 1440 there, Normal 1920 x 1080), the game alone kept the GPU about 28% busy in Photoreal at 60 fps, 17% in Photoreal at 30 fps, 23% in Normal at 60 fps and 9% in Low. Without the cap (144 fps), Photoreal took about 57%.
+An earlier build on an Apple M4 Max with a 1280 x 720 Retina window used about 23% of the GPU in Normal and 9% in Low at 60 fps.
 
 ## Project layout
 

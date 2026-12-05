@@ -3,7 +3,7 @@ import { WORLD } from '../config';
 import type { Maze } from './maze';
 import type { TexSet } from './textures';
 import { stencilTexture } from './decals';
-import { LIGHT, cagedBulb, fluorescentFixture, wallBulb } from './fixtures';
+import { LIGHT, cagedBulb, fluorescentFixture, photoOccluder, wallBulb } from './fixtures';
 
 // ---------------------------------------------------------------- shared
 
@@ -262,6 +262,10 @@ export interface Lamp {
   y: number;
   z: number;
   color: THREE.Color;
+  /** Height correction to put the photometric centre at the tubes under their reflector. */
+  emitterLift?: number;
+  tubeAxis?: THREE.Vector3;
+  uplight?: number;
   power: number; // candela at full brightness
   mode: 'steady' | 'flicker' | 'dying' | 'off' | 'candle' | 'crt' | 'spark' | 'burst';
   level: number; // current 0..1 brightness, animated
@@ -440,6 +444,7 @@ export class ExitDoor {
     this.tunnel.visible = false;
 
     this.group.add(this.left, this.right, lintel, jl, jr, signMesh, this.tunnel);
+    for (const mesh of [lLeaf, rLeaf, lintel, jl, jr]) photoOccluder(mesh);
 
     const lp = new THREE.Vector3(0, doorH + 0.05, -WORLD.wall / 2 - 0.45).applyEuler(this.group.rotation).add(this.group.position);
     this.lamp = { x: lp.x, y: lp.y, z: lp.z, color: new THREE.Color(LIGHT.bulb), power: 2.4, mode: 'flicker', level: 1, bulb: this.lampMat, seed: 0, priority: 60 };

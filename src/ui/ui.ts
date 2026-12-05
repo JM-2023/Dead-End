@@ -20,7 +20,7 @@ const QUALITY_NOTES: Record<Quality, string> = {
   low: 'For older machines: lower resolution, no shadows.',
   normal: 'The standard look. Runs cool.',
   photoreal:
-    'Ambient occlusion, bloom, relief-mapped walls and floors, wet floors, lamp shadows and detailed skin. Uses more power; the resolution lowers itself if the GPU falls behind.',
+    'Lamps cast shadows across the room and your hand. Standing water reflects the corridor, and a grazing beam reveals chips and mortar in the walls. Resolution adapts to GPU load.',
 };
 
 /** Settings saved by older versions used other names for the quality levels. */

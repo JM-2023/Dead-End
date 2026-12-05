@@ -5,8 +5,11 @@ import { Monster, type MonsterCtx, type MonsterSound, type MonsterVoice, type Pl
 import { Player, type BlinkSpot } from './entities/player';
 import { Dust } from './render/dust';
 import { Post } from './render/post';
+import { fixtureShapes } from './render/fixtureLight';
 import { applyProps, enhanceTree, isPhotoreal, setPhotoreal } from './render/surface';
+import { diffuseReflectance, furnitureBlocks, shellHit } from './render/torchBounce';
 import { ViewModel, torchGeometry } from './render/viewmodel';
+import { photorealTorch } from './render/torchMetal';
 import { DEFAULT_NAME, addRun, boardRows, cleanName, fmtTime, parseRuns, standingOf, standings, type RunRecord } from './leaderboard';
 import { RNG, randomSeed } from './rng';
 import { AudioSys, type Emitter } from './systems/audio';
@@ -129,13 +132,18 @@ export class Game {
 
   private flashlight: THREE.SpotLight;
   private hemi: THREE.HemisphereLight;
-  private pool: { light: THREE.PointLight; lamp: Lamp | null; fade: number }[] = [];
+  private pool: { light: THREE.PointLight; lamp: Lamp | null; fade: number; shadowLamp: Lamp | null; nextShadow: number }[] = [];
   private poolT = 0;
   private viewmodel = new ViewModel();
   private nextFrame = 0;
   /** Photoreal: light thrown back into the corridor from wherever the beam lands. */
-  private bounce = new THREE.PointLight(0xd8c6ae, 0, 7, 2);
-  private beamDir = new THREE.Vector3(0, 0, -1);
+  private bounce = new THREE.SpotLight(0xffffff, 0, 6, 1.43, 1, 2);
+  private bounceNormal = new THREE.Vector3();
+  private bounceRay = new THREE.Ray();
+  private bounceHead = new THREE.Vector3();
+  private bounceWalls: THREE.Color[];
+  private bounceFloors: THREE.Color[];
+  private bounceCeiling: THREE.Color;
   /** The torch's beam pattern (Photoreal). */
   private cookie = TX.flashlightCookie();
   private lastDrawn = 0;
@@ -143,6 +151,8 @@ export class Game {
   private perfN = 0;
   private resScale = 1;
   private droppedTorch: THREE.Mesh;
+  private droppedGeometry = torchGeometry(0.0165);
+  private droppedMaterial = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.42, metalness: 0.75 });
   private handBob = new THREE.Vector2();
   private lastYaw = 0;
   private lastPitch = 0;
@@ -178,16 +188,27 @@ export class Game {
     this.camera.add(this.flashlight, this.flashlight.target);
     for (let i = 0; i < 3; i++) {
       const light = new THREE.PointLight(0xffc98a, 0, 11, 2);
+      const resolution = i === 0 ? 512 : 256;
+      light.shadow.mapSize.set(resolution, resolution);
+      light.shadow.camera.near = 0.035;
+      light.shadow.normalBias = 0.012;
+      light.shadow.bias = -0.00006;
+      light.shadow.autoUpdate = false;
       this.scene.add(light);
-      this.pool.push({ light, lamp: null, fade: 0 });
+      this.pool.push({ light, lamp: null, fade: 0, shadowLamp: null, nextShadow: 0 });
     }
     this.scene.add(this.dust.points);
     this.bounce.visible = false;
-    this.scene.add(this.bounce);
+    this.bounce.castShadow = true;
+    this.bounce.shadow.mapSize.set(256, 256);
+    this.bounce.shadow.camera.near = 0.04;
+    this.bounce.shadow.normalBias = 0.025;
+    this.bounce.shadow.bias = -0.0002;
+    this.bounce.shadow.radius = 3;
+    this.scene.add(this.bounce, this.bounce.target);
 
     // The torch lying on the floor once it has been knocked out of your hand.
-    const metal = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.42, metalness: 0.75 });
-    this.droppedTorch = new THREE.Mesh(torchGeometry(0.0165), metal);
+    this.droppedTorch = new THREE.Mesh(this.droppedGeometry, this.droppedMaterial);
     this.droppedTorch.castShadow = true;
     this.droppedTorch.visible = false;
     this.scene.add(this.droppedTorch);
@@ -230,6 +251,9 @@ export class Game {
       { wall: tileWall, wallU: 2, wallV: 3, wallColor: 0xffffff, wallNormal: 0.9, wallRough: 1, floor: tileFloor, floorRep: 2, floorColor: 0xffffff, floorMetal: 0, wallDepth: 0.006, floorDepth: 0.005, floorWet: 0.22 },
       { wall: concreteWall, wallU: 2, wallV: 3, wallColor: 0xffffff, wallNormal: 1.1, wallRough: 1, floor: plateFloor, floorRep: 2, floorColor: 0xffffff, floorMetal: 0.55, wallDepth: 0.014, floorDepth: 0.004, floorWet: 0.18 },
     ];
+    this.bounceWalls = this.surfaces.map(s => diffuseReflectance(s.wall.map, s.wallColor));
+    this.bounceFloors = this.surfaces.map(s => diffuseReflectance(s.floor.map, s.floorColor, s.floorMetal));
+    this.bounceCeiling = diffuseReflectance(this.tex.ceiling.map, 0xbdbdbd);
     setGlowTexture(TX.glowTexture());
 
     this.input = new Input(canvas);
@@ -285,28 +309,33 @@ export class Game {
     this.renderer.setPixelRatio(this.pixelRatio());
     const shadows = q !== 'low';
     const photo = q === 'photoreal';
-    // Photoreal: the nearest lamp casts shadows too (the pool keeps it in slot 0).
-    const lampShadow = this.pool[0].light;
     const cookie = photo ? this.cookie : null;
     const recompile =
       this.flashlight.castShadow !== shadows ||
       this.renderer.shadowMap.enabled !== shadows ||
-      lampShadow.castShadow !== photo ||
+      this.pool[0].light.castShadow !== photo ||
       isPhotoreal() !== photo ||
       this.flashlight.map !== cookie ||
       this.bounce.visible !== photo;
     this.flashlight.map = cookie;
+    this.flashlight.decay = photo ? 2 : 1.55;
     this.bounce.visible = photo;
+    this.bounce.intensity = 0;
     setPhotoreal(photo);
+    this.droppedTorch.geometry = photo ? photorealTorch().geometry : this.droppedGeometry;
+    this.droppedTorch.material = photo ? photorealTorch().material : this.droppedMaterial;
+    this.droppedTorch.receiveShadow = photo;
+    this.viewmodel.setPhotoreal(photo, this.pool.map(slot => slot.light), this.bounce, this.hemi, this.post.roomColour);
     if (recompile) {
       this.renderer.shadowMap.enabled = shadows;
       this.flashlight.castShadow = shadows;
-      lampShadow.castShadow = photo;
-      lampShadow.shadow.mapSize.set(512, 512);
-      lampShadow.shadow.bias = -0.002;
-      lampShadow.shadow.normalBias = 0.025;
-      lampShadow.shadow.camera.near = 0.06;
+      for (const slot of this.pool) {
+        slot.light.castShadow = photo;
+        slot.light.shadow.needsUpdate = photo;
+        slot.nextShadow = 0;
+      }
       this.scene.traverse((o) => {
+        if (o.userData.photoOccluder) o.castShadow = o.receiveShadow = photo;
         const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
         if (!mat) return;
         for (const m of Array.isArray(mat) ? mat : [mat]) {
@@ -469,8 +498,11 @@ export class Game {
     this.blinkMarker.visible = false;
     for (const p of this.pool) {
       p.lamp = null;
+      p.shadowLamp = null;
       p.light.intensity = 0;
     }
+    this.bounce.intensity = 0;
+    this.poolT = 0;
   }
 
   /** Walls, floor, ceiling, pipes, lamps, claw marks and the exit door for the current maze. */
@@ -1054,7 +1086,8 @@ export class Game {
     this.flashlight.getWorldPosition(this.v1);
     this.flashlight.target.getWorldPosition(this.v2);
     this.v2.sub(this.v1).normalize();
-    this.dust.update(this.camera, this.v1, this.v2, this.flashlight.intensity / 55, this.t, this.renderer.domElement.height);
+    if (this.bounce.visible) this.updateTorchBounce(this.v1, this.v2);
+    this.dust.update(this.camera, this.v1, this.v2, this.flashlight.intensity / (this.bounce.visible ? 82 : 55), this.t, this.renderer.domElement.height, this.post.effects);
   }
 
   private updateTitle(dt: number) {
@@ -1062,7 +1095,7 @@ export class Game {
     this.camera.position.set(s.x, PLAYER.eye, s.z);
     const yaw = this.titleYaw + Math.sin(this.t * 0.15) * 0.22;
     this.camera.rotation.set(Math.sin(this.t * 0.23) * 0.04 - 0.02, yaw, 0, 'YXZ');
-    this.flashlight.intensity = 55 * (0.92 + Math.sin(this.t * 11) * 0.02);
+    this.flashlight.intensity = (this.bounce.visible ? 82 : 55) * (0.92 + Math.sin(this.t * 11) * 0.02);
     this.viewmodel.visible = false;
     this.titleWatcher?.update(dt, { speed: 0, pose: 'sniff', poseT: 0, agitation: 0.2, eye: new THREE.Color(0.9, 0.72, 0.45) });
     this.updateAmbient(dt);
@@ -1259,22 +1292,17 @@ export class Game {
     const irisWant = THREE.MathUtils.clamp((near / 2.8) ** 1.45, 0.02, 1);
     this.iris += (irisWant - this.iris) * (1 - Math.exp(-(irisWant < this.iris ? 16 : 4) * dt));
     const on = p.flashlight && (p.alive || this.torchDropped);
-    this.flashlight.intensity = !on ? 0 : this.torchDropped ? 9 * flick : 55 * flick * this.iris;
-    if (this.bounce.visible) {
-      // Halfway back along the beam, so it fills the surroundings rather than the spot itself.
-      this.bounce.position.copy(this.camera.position).addScaledVector(this.beamDir, near * 0.5);
-      this.bounce.intensity = this.torchDropped ? 0 : this.flashlight.intensity * 0.035 * (1 - THREE.MathUtils.smoothstep(near, 2, 12));
-    }
+    this.flashlight.intensity = !on ? 0 : this.torchDropped ? 9 * flick : (this.bounce.visible ? 82 : 55) * flick * this.iris;
     // The hand: lit only by what the beam throws back, and by nothing at all when the torch is off.
     let dYaw = p.yaw - this.lastYaw;
     dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
     this.viewmodel.turn(dYaw, p.pitch - this.lastPitch);
     this.lastYaw = p.yaw;
     this.lastPitch = p.pitch;
-    const lit = on && !this.torchDropped ? flick * (0.05 + 0.32 * THREE.MathUtils.smoothstep(6, 0.4, near)) : 0;
+    const lit = !this.bounce.visible && on && !this.torchDropped ? flick * (0.05 + 0.32 * THREE.MathUtils.smoothstep(6, 0.4, near)) : 0;
     this.viewmodel.visible = p.alive;
     let amb = 0.004;
-    for (const sl of this.pool) {
+    if (!this.bounce.visible) for (const sl of this.pool) {
       if (sl.light.intensity <= 0) continue;
       const d2 = sl.light.position.distanceToSquared(this.camera.position);
       amb += (sl.light.intensity * 0.004) / (1 + d2);
@@ -1346,7 +1374,6 @@ export class Game {
     const dx = p.lookX * cp;
     const dz = p.lookZ * cp;
     const dy = Math.sin(p.pitch) - 0.03; // positive pitch looks up
-    this.beamDir.set(dx, dy, dz).normalize();
     let d = 8;
     if (dy < -0.01) d = Math.min(d, cam.y / -dy);
     if (dy > 0.01) d = Math.min(d, (WORLD.height - cam.y) / dy);
@@ -1510,6 +1537,39 @@ export class Game {
 
   // ================================================================ lighting & discovery
 
+  private updateTorchBounce(origin: THREE.Vector3, dir: THREE.Vector3) {
+    const light = this.bounce;
+    const n = this.bounceNormal;
+    const limit = 11;
+    const d = this.flashlight.intensity > 0 && !this.torchDropped ? shellHit(this.maze, origin, dir, limit, n) : Infinity;
+    this.bounceRay.set(origin, dir);
+    if (!Number.isFinite(d) || furnitureBlocks(this.maze, origin, dir, d) || this.monsters.some(m => this.creatureBlocksBounce(m.model, d)) ||
+        (this.titleWatcher && this.creatureBlocksBounce(this.titleWatcher, d))) {
+      light.intensity = 0;
+      light.shadow.autoUpdate = !light.shadow.map;
+      return;
+    }
+    // Offset the returning light into the room. Its wide cone faces away from the illuminated
+    // surface, and a coarse shadow map keeps this diffuse fill on the near side of other walls.
+    light.position.copy(origin).addScaledVector(dir, d).addScaledVector(n, 0.07);
+    light.target.position.copy(light.position).add(n);
+    const zone = tileZone(this.maze, this.zones, this.maze.tileAt(light.position.x), this.maze.tileAt(light.position.z));
+    const albedo = n.y > 0 ? this.bounceFloors[zone] : n.y < 0 ? this.bounceCeiling : this.bounceWalls[zone];
+    light.color.copy(this.flashlight.color).multiply(albedo);
+    const cosine = Math.max(0, -n.dot(dir));
+    light.intensity = this.flashlight.intensity * 0.27 * cosine * (1 - THREE.MathUtils.smoothstep(d, 5, limit));
+    light.shadow.autoUpdate = true;
+  }
+
+  /** A posed capsule from the feet to the skull keeps a close creature's silhouette off the wall probe. */
+  private creatureBlocksBounce(model: CreatureModel, distance: number) {
+    const root = model.root.position;
+    if (this.bounceRay.origin.distanceToSquared(root) > (distance + 2.5) ** 2) return false;
+    const head = model.headPosition(this.bounceHead);
+    const separation = this.bounceRay.distanceSqToSegment(root, head, this.v3);
+    return separation < 0.45 ** 2 && this.v3.distanceToSquared(this.bounceRay.origin) < distance ** 2;
+  }
+
   private updateLamps(dt: number) {
     const cam = this.camera.position;
     for (const l of this.lamps) {
@@ -1527,7 +1587,12 @@ export class Game {
       this.poolT = 0.2;
       const ranked = this.lamps
         .filter((l) => lampLive(l, this.t))
-        .map((l) => ({ l, d: (l.x - cam.x) ** 2 + (l.z - cam.z) ** 2 - (l.priority ?? 0) }))
+        .map((l) => {
+          let d = (l.x - cam.x) ** 2 + (l.z - cam.z) ** 2 - (l.priority ?? 0);
+          // A visible lamp down the corridor contributes more than a slightly nearer one behind a wall.
+          if (this.bounce.visible && !this.maze.lineClear(cam.x, cam.z, l.x, l.z)) d += 36;
+          return { l, d };
+        })
         .sort((a, b) => a.d - b.d)
         .slice(0, this.pool.length)
         .map((r) => r.l);
@@ -1541,7 +1606,7 @@ export class Game {
           free.fade = 0;
         }
       }
-      // Slot 0's light is the one that casts shadows in Photoreal: give it the nearest lamp.
+      // Reserve the most detailed, frequently refreshed shadow map for the nearest fixture.
       const near = this.pool.find((s) => s.lamp === ranked[0]);
       const first = this.pool[0];
       if (near && near !== first) {
@@ -1549,19 +1614,28 @@ export class Game {
         [near.fade, first.fade] = [first.fade, near.fade];
       }
     }
-    // Skip the six-sided shadow render when that light has nothing to show.
-    const shadowSlot = this.pool[0];
-    shadowSlot.light.shadow.autoUpdate = !!shadowSlot.lamp && shadowSlot.light.intensity > 0.05;
-    for (const slot of this.pool) {
+    for (const [i, slot] of this.pool.entries()) {
       const l = slot.lamp;
+      const light = slot.light;
       if (!l) {
-        slot.light.intensity = 0;
+        light.intensity = 0;
+        slot.shadowLamp = null;
+        // A samplerCubeShadow must have a depth cubemap even when the light is dark.
+        if (light.castShadow && !light.shadow.map) light.shadow.needsUpdate = true;
         continue;
       }
       slot.fade = Math.min(1, slot.fade + dt * 3);
-      slot.light.position.set(l.x, l.y, l.z);
-      slot.light.color.copy(l.color);
-      slot.light.intensity = l.power * l.level * slot.fade;
+      light.position.set(l.x, l.y + (light.castShadow ? l.emitterLift ?? 0 : 0), l.z);
+      if (light.castShadow) fixtureShapes[i].set(l.tubeAxis?.x ?? 0, l.tubeAxis?.y ?? 0, l.tubeAxis?.z ?? 0, l.uplight ?? 0);
+      light.color.copy(l.color);
+      light.intensity = l.power * l.level * slot.fade;
+      if (light.castShadow && (!light.shadow.map || slot.shadowLamp !== l || (light.intensity > 0.03 && this.t >= slot.nextShadow))) {
+        light.shadow.needsUpdate = true;
+        // Light output can flicker every frame without changing its depth map.
+        slot.nextShadow = this.t + (i === 0 ? 1 / 30 : i === 1 ? 1 / 8 : 1 / 7);
+        slot.shadowLamp = l;
+        light.shadow.radius = l.emitterLift ? 2.4 : 1.3;
+      }
     }
   }
 

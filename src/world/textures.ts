@@ -6,6 +6,8 @@ export interface TexSet {
   map: THREE.Texture;
   normalMap: THREE.Texture;
   roughnessMap: THREE.Texture;
+  /** Optional higher detail replacement, generated when Photoreal is first selected. */
+  photoreal?: () => TexSet;
 }
 
 function hash2(x: number, y: number, s: number): number {
@@ -103,7 +105,7 @@ function worley(u: number, v: number, cells: number, seed: number): { edge: numb
 }
 
 interface Painter {
-  (u: number, v: number, x: number, y: number): { r: number; g: number; b: number; h: number; rough: number };
+  (u: number, v: number, x: number, y: number): { r: number; g: number; b: number; h: number; rough: number; alpha?: number };
 }
 
 function bake(size: number, paint: Painter, bump: number): TexSet {
@@ -118,7 +120,7 @@ function bake(size: number, paint: Painter, bump: number): TexSet {
       col[k * 4] = p.r * 255;
       col[k * 4 + 1] = p.g * 255;
       col[k * 4 + 2] = p.b * 255;
-      col[k * 4 + 3] = 255;
+      col[k * 4 + 3] = (p.alpha ?? 1) * 255;
       const rv = p.rough * 255;
       rough[k * 4] = rv;
       rough[k * 4 + 1] = rv;
@@ -176,7 +178,7 @@ const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 export function wallTextures(size = 512): TexSet {
   const cols = 5;
   const rows = 10;
-  return bake(
+  const base = bake(
     size,
     (u, v) => {
       const row = Math.floor(v * rows);
@@ -210,6 +212,79 @@ export function wallTextures(size = 512): TexSet {
     },
     5.5,
   );
+  let worn: TexSet | undefined;
+  base.photoreal = () => {
+    if (!worn) {
+      worn = weatheredBlocks(size * 2);
+      worn.map.anisotropy = base.map.anisotropy;
+      worn.normalMap.anisotropy = base.normalMap.anisotropy;
+      worn.roughnessMap.anisotropy = base.roughnessMap.anisotropy;
+    }
+    return worn;
+  };
+  return base;
+}
+
+/** Cast block faces with broken arrises, sand, exposed aggregate and recessed mortar beds. */
+function weatheredBlocks(size: number): TexSet {
+  return bake(size, (u, v, x, y) => {
+    const row = Math.floor(v * 10);
+    const shifted = u * 5 + (row % 2) * 0.5;
+    const column = Math.floor(shifted);
+    const stone = hash2(column % 5, row, 291);
+    const friability = hash2(column % 5, row, 319);
+    const casting = vnoise(u * 9, v * 9, 9, 323);
+    const age = vnoise(u * 18, v * 18, 18, 293);
+    const chips = vnoise(u * 86, v * 86, 86, 297);
+    const coarse = vnoise(u * 210, v * 210, 210, 299);
+    const sand = hash2(x, y, 303);
+    // Signed distance to a slightly rounded 400 x 200 mm block; distances here are metres.
+    const radius = 0.004 + stone * 0.006;
+    const dx = Math.abs(shifted - column - 0.5) * 0.4 - (0.194 - radius);
+    const dy = Math.abs(v * 10 - row - 0.5) * 0.2 - (0.095 - radius);
+    const flake = smooth(0.51, 0.84, chips * 0.72 + age * 0.28);
+    const inset = radius - Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) - Math.min(Math.max(dx, dy), 0)
+                - flake * 0.014 + (coarse - 0.5) * 0.005;
+    const block = smooth(-0.0008, 0.0015, inset);
+    const bevel = smooth(-0.0008, 0.006 + flake * 0.004, inset);
+    // The cast skin wears off in patches, exposing grit and small voids in the broken paste.
+    // Jittered inclusions span a few millimetres each on the two-metre texture.
+    const wear = smooth(0.46, 0.76, age * 0.53 + chips * 0.22 + friability * 0.25)
+               * smooth(0.09, 0.66, friability);
+    const gx = u * 112;
+    const gy = v * 112;
+    const ix = Math.floor(gx);
+    const iy = Math.floor(gy);
+    const mineral = hash2(ix, iy, 317);
+    const px = gx - ix - (0.22 + 0.56 * hash2(ix, iy, 311));
+    const py = gy - iy - (0.22 + 0.56 * hash2(ix, iy, 313));
+    const skew = px + (mineral - 0.5) * py;
+    const inclusion = 1 - smooth(0.71, 1.08, (Math.abs(skew) + 0.68 * Math.abs(py)) / (0.09 + 0.16 * mineral));
+    const exposed = inclusion * wear;
+    const pores = smooth(0.68, 0.88, coarse * 0.89 + sand * 0.11) * (0.12 + 0.88 * wear)
+                + (mineral < 0.25 ? exposed : 0);
+    const gravel = mineral >= 0.25 ? exposed : 0;
+    const bloom = smooth(0.52, 0.82, age * 0.75 + chips * 0.25);
+    const mortar = 0.33 + (age - 0.5) * 0.065 + (sand - 0.5) * 0.12;
+    const cement = 0.375 + stone * 0.09 + (casting - 0.5) * 0.075 + (age - 0.5) * 0.095 + (coarse - 0.5) * 0.05
+                 + (sand - 0.5) * 0.042 - wear * 0.065 - pores * 0.11
+                 + gravel * (mineral - 0.57) * 0.28 + bloom * 0.045;
+    const lum = mortar + block * (cement - mortar);
+    // Concave tooled mortar rises towards the sides; the fresh core of a chip stays porous.
+    const shoulder = smooth(-0.009, 0.001, inset);
+    const intactSkin = bevel * (1 - wear) * (1 - clamp01(pores)) * (1 - flake * 0.55);
+    return {
+      r: lum * (1.018 + block * (0.065 * (stone - 0.5) + wear * 0.045)),
+      g: lum,
+      b: lum * (0.975 - block * (0.035 + wear * 0.065) + 0.022 * bloom),
+      h: 0.10 + shoulder * 0.095 + (sand - 0.5) * 0.035 + bevel * (0.49 + stone * 0.11)
+          + block * ((casting - 0.5) * 0.15 + (age - 0.5) * 0.10 + (coarse - 0.5) * (0.05 + wear * 0.12)
+          - wear * 0.065 - pores * 0.12 + gravel * 0.054),
+      rough: clamp01(0.965 - intactSkin * 0.145 - gravel * 0.24 + (sand - 0.5) * 0.036),
+      // Opaque block colour uses its spare alpha to carry the fraction that can hold a surface film.
+      alpha: clamp01(intactSkin + gravel * 0.25 * block),
+    };
+  }, size * 0.0048);
 }
 
 /** Wet concrete slabs with seams, cracks and glossy puddle patches. Covers 4 m x 4 m. */

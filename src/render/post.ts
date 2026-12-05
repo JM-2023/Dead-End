@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FLOOR_REFLECTION_FRAG } from './floorReflection';
 
 /**
  * The camera. The scene is rendered into an HDR buffer with a depth texture, then:
@@ -57,7 +58,7 @@ void main() {
   float sum = 0.0;
   for (int i = 0; i < ${AO_SAMPLES}; i++) {
     float a = (float(i) + 0.5) / float(${AO_SAMPLES});
-    float ang = a * 43.98 + spin; // 7 turns of a spiral
+    float ang = float(i) * 2.399963 + spin; // golden angle: cover the hemisphere at every radius
     vec2 off = vec2(cos(ang), sin(ang)) * a * ssR * texel;
     vec3 v = viewPos(vUv + off) - P;
     float vv = dot(v, v);
@@ -152,6 +153,8 @@ uniform sampler2D tScene;
 uniform sampler2D tHand;
 uniform sampler2D tAO;
 uniform sampler2D tBloom;
+uniform sampler2D tReflection;
+uniform bool photo;
 uniform float aoStrength;
 uniform float bloomStrength;
 uniform vec2 res;
@@ -183,11 +186,22 @@ vec3 toSRGB(vec3 c) {
   return mix(c * 12.92, pow(c, vec3(1.0 / 2.4)) * 1.055 - 0.055, step(0.0031308, c));
 }
 vec3 sceneAt(vec2 uv) {
-  vec3 c = texture2D(tScene, uv).rgb;
-  float ao = texture2D(tAO, uv).r;
-  c *= mix(1.0, ao, aoStrength);
+  vec4 scene = texture2D(tScene, uv);
+  vec3 c = scene.rgb;
+  if (photo) {
+    // Contact shade matters most where indirect light supplies much of the illumination.
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float occlusion = texture2D(tAO, uv).r;
+    c *= mix(1.0, occlusion, aoStrength / (1.0 + 2.5 * luma));
+    float water = clamp(1.0 - scene.a, 0.0, 1.0);
+    if (water > 0.0) {
+      vec4 reflected = texture2D(tReflection, uv);
+      c = c * (1.0 - water * reflected.a) + water * reflected.rgb;
+    }
+  }
   vec4 h = texture2D(tHand, uv);
-  return mix(c, h.rgb, clamp(h.a, 0.0, 1.0));
+  // MSAA resolves hand coverage against transparent black, so the edge colour is premultiplied.
+  return photo ? c * (1.0 - h.a) + h.rgb : mix(c, h.rgb, clamp(h.a, 0.0, 1.0));
 }
 
 void main() {
@@ -198,7 +212,7 @@ void main() {
   vec2 uv = 0.5 + c * (1.0 - k * r2 * 2.0);
   uv.x += sin(uv.y * 22.0 + time * 2.7) * 0.0018 * fear;
   uv.y += sin(uv.x * 17.0 - time * 2.1) * 0.0012 * fear;
-  float ab = (0.0007 + fear * 0.004 + warp * 0.03 + hurt * 0.006) * (0.25 + r2 * 3.5);
+  float ab = ((photo ? 0.22 / res.x : 0.0007) + fear * 0.004 + warp * 0.03 + hurt * 0.006) * (0.25 + r2 * 3.5);
   vec2 dir = normalize(c + 1e-5) * ab;
   vec3 col;
   col.r = sceneAt(uv + dir).r;
@@ -213,8 +227,8 @@ void main() {
   col = mix(col, col * vec3(1.25, 0.55, 0.5), hurt * 0.6);
 
   // Lens falloff: a real lens darkens toward the corners.
-  float vig = smoothstep(0.95, 0.15, length(c * vec2(1.0, 0.82)) * (1.0 + fear * 0.45));
-  col *= mix(0.16, 1.0, vig);
+  float vig = smoothstep(0.15, 0.95, length(c * vec2(1.0, 0.82)) * (1.0 + fear * 0.45));
+  col *= mix(1.0, photo ? 0.62 : 0.16, vig);
 
   col = toSRGB(aces(col));
   // Sensor noise: stronger in the shadows, the way a camera pushed in the dark looks.
@@ -245,23 +259,27 @@ function pass(frag: string, uniforms: Record<string, THREE.IUniform>, blending: 
 
 export class Post {
   private rt: THREE.WebGLRenderTarget;
+  /** Resolved linear room colour, available while the foreground is being drawn. */
+  get roomColour() { return this.rt.texture; }
   private hand: THREE.WebGLRenderTarget;
   private nothing = new THREE.Scene();
   private aoA = target(4, 4);
   private aoB = target(4, 4);
+  private reflection = target(1, 1);
   private bloom: THREE.WebGLRenderTarget[] = [];
   private quad: THREE.Mesh;
   private scene = new THREE.Scene();
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private mat: THREE.ShaderMaterial;
   private aoMat: THREE.ShaderMaterial;
+  private reflectionMat: THREE.ShaderMaterial;
   private blurMat: THREE.ShaderMaterial;
   private preMat: THREE.ShaderMaterial;
   private downMat: THREE.ShaderMaterial;
   private upMat: THREE.ShaderMaterial;
   private projInv = new THREE.Matrix4();
   private clear = new THREE.Color();
-  /** Ambient occlusion and bloom (off on low quality). */
+  /** Photoreal passes and lens settings. */
   effects = true;
   readonly params: PostParams = { fear: 0, warp: 0, desat: 0, flash: 0, hurt: 0 };
 
@@ -278,6 +296,13 @@ export class Post {
       intensity: { value: 0.9 },
     });
     this.blurMat = pass(BLUR_FRAG, { tAO: { value: null }, dir: { value: new THREE.Vector2() } });
+    this.reflectionMat = pass(FLOOR_REFLECTION_FRAG, {
+      tScene: { value: this.rt.texture },
+      tDepth: { value: this.rt.depthTexture },
+      proj: { value: null },
+      projInv: { value: this.projInv },
+      floorNormal: { value: new THREE.Vector3() },
+    });
     this.preMat = pass(PREFILTER_FRAG, { tSrc: { value: this.rt.texture }, texel: { value: new THREE.Vector2() }, threshold: { value: 1.6 } });
     this.downMat = pass(DOWN_FRAG, { tSrc: { value: null }, texel: { value: new THREE.Vector2() } });
     this.upMat = pass(UP_FRAG, { tSrc: { value: null }, texel: { value: new THREE.Vector2() }, weight: { value: 1 } }, THREE.AdditiveBlending);
@@ -286,6 +311,8 @@ export class Post {
       tHand: { value: this.hand.texture },
       tAO: { value: this.aoB.texture },
       tBloom: { value: this.bloom[0].texture },
+      tReflection: { value: this.reflection.texture },
+      photo: { value: false },
       aoStrength: { value: 0.85 },
       bloomStrength: { value: 0.07 },
       res: { value: new THREE.Vector2(1, 1) },
@@ -318,6 +345,7 @@ export class Post {
     const ah = Math.max(1, Math.floor(h / 2));
     this.aoA.setSize(aw, ah);
     this.aoB.setSize(aw, ah);
+    this.reflection.setSize(this.effects ? aw : 1, this.effects ? ah : 1);
     let bw = w;
     let bh = h;
     for (const b of this.bloom) {
@@ -356,16 +384,27 @@ export class Post {
     r.clear();
     // Always render something: a multisampled target only shows what was cleared once a render
     // resolves it, so with no hand (dead, title) the last hand would otherwise stay on screen.
-    r.render(overlay ?? this.nothing, camera);
+    // Foreground lamps reuse the world's freshly rendered depth maps, including prop shadows.
+    const updateShadows = r.shadowMap.autoUpdate;
+    r.shadowMap.autoUpdate = false;
+    try {
+      r.render(overlay ?? this.nothing, camera);
+    } finally {
+      r.shadowMap.autoUpdate = updateShadows;
+    }
     r.setClearColor(this.clear, alpha);
 
-    u.aoStrength.value = this.effects ? 0.85 : 0;
+    u.photo.value = this.effects;
+    u.grain.value = this.effects ? 0.018 : 0.055;
     u.bloomStrength.value = this.effects ? 0.07 : 0;
     if (this.effects) {
       // Ambient occlusion from depth, then an edge-aware blur both ways.
       const aw = this.aoA.width;
       const ah = this.aoA.height;
       this.projInv.copy(camera.projectionMatrixInverse);
+      this.reflectionMat.uniforms.proj.value = camera.projectionMatrix;
+      (this.reflectionMat.uniforms.floorNormal.value as THREE.Vector3).setFromMatrixColumn(camera.matrixWorldInverse, 1).normalize();
+      this.draw(this.reflectionMat, this.reflection);
       (this.aoMat.uniforms.texel.value as THREE.Vector2).set(1 / aw, 1 / ah);
       this.aoMat.uniforms.projScale.value = ah / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
       this.draw(this.aoMat, this.aoA);

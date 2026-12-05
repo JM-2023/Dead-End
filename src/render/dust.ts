@@ -14,6 +14,7 @@ uniform vec3 lPos;
 uniform vec3 lDir;
 uniform float power;
 uniform float pxScale;
+uniform float maxSize;
 varying float vA;
 void main() {
   vec3 p = position + vec3(sin(time * 0.13 + seed * 6.28) * 0.35, -time * 0.025 * (0.4 + seed), cos(time * 0.11 + seed * 3.1) * 0.35);
@@ -25,14 +26,14 @@ void main() {
   vA = cone * fall * power * (0.35 + 0.65 * seed) * smoothstep(0.25, 0.8, dist);
   vec4 mv = viewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = pxScale * (0.5 + seed) / max(-mv.z, 0.1);
+  gl_PointSize = min(maxSize, pxScale * (0.5 + seed) / max(-mv.z, 0.1));
 }`;
 
 const FRAG = /* glsl */ `
 varying float vA;
 void main() {
   float r = length(gl_PointCoord - 0.5);
-  float a = smoothstep(0.5, 0.0, r) * vA;
+  float a = (1.0 - smoothstep(0.0, 0.5, r)) * vA;
   if (a < 0.003) discard;
   gl_FragColor = vec4(vec3(1.0, 0.93, 0.82) * a * 1.6, a);
 }`;
@@ -64,6 +65,7 @@ export class Dust {
         lDir: { value: new THREE.Vector3(0, 0, -1) },
         power: { value: 1 },
         pxScale: { value: 40 },
+        maxSize: { value: 1024 },
       },
       transparent: true,
       depthWrite: false,
@@ -74,13 +76,14 @@ export class Dust {
     this.points.renderOrder = 5;
   }
 
-  update(cam: THREE.Camera, lightPos: THREE.Vector3, lightDir: THREE.Vector3, power: number, t: number, viewportH: number) {
+  update(cam: THREE.Camera, lightPos: THREE.Vector3, lightDir: THREE.Vector3, power: number, t: number, viewportH: number, photo = false) {
     const u = this.mat.uniforms;
     (u.camPos.value as THREE.Vector3).copy(cam.position);
     (u.lPos.value as THREE.Vector3).copy(lightPos);
     (u.lDir.value as THREE.Vector3).copy(lightDir);
-    u.power.value = power;
+    u.power.value = power * (photo ? 0.3 : 1);
     u.time.value = t % 1000;
-    u.pxScale.value = viewportH * 0.022;
+    u.pxScale.value = viewportH * (photo ? 0.006 : 0.022);
+    u.maxSize.value = photo ? Math.max(2, viewportH * 0.004) : 1024;
   }
 }

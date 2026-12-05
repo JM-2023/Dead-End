@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { ellipsoid, meshSDF, noise3, roundCone, type Prim, type V3 } from './sdf';
+import { handSkinMaterial, photoHandGeometry } from './handSkin';
+import { heldMetal, photorealTorch } from './torchMetal';
+import { GripShadows } from './gripShadows';
 
 /**
  * The player's own hand holding the flashlight, as seen at the bottom right of the screen.
@@ -62,6 +65,8 @@ function vmMaterial(base: number | null, spec: number, shine: number, bounce: { 
   });
 }
 
+const fingers: [number, number][] = [[0.004, 1], [0.023, 1], [0.041, 0.92], [0.057, 0.78]];
+
 /** Hand and sleeve sculpted around a torch whose axis runs along z (head toward -z), radius R. */
 function sculptHand(R: number): THREE.BufferGeometry {
   const prims: Prim[] = [];
@@ -71,12 +76,6 @@ function sculptHand(R: number): THREE.BufferGeometry {
   const deg = Math.PI / 180;
   // Palm on the right of the grip, fingers wrapped underneath and around to the left.
   prims.push(ellipsoid([0.026, -0.016, 0.03], [0.015, 0.03, 0.044], HAND, 0.012, [0, 0, 0.5]));
-  const fingers: [number, number][] = [
-    [0.004, 1.0],
-    [0.023, 1.0],
-    [0.041, 0.92],
-    [0.057, 0.78],
-  ];
   for (const [z, len] of fingers) {
     const angles = [-30, -80, -130, -175].map((a, i) => (i === 0 ? a : -30 + (a + 30) * len));
     const r = z > 0.05 ? 0.0072 : 0.0082;
@@ -149,22 +148,72 @@ export class ViewModel {
   private bounce = { value: 0.1 };
   private ambient = { value: 0.01 };
   private sway = new THREE.Vector2();
+  private torch: THREE.Mesh;
+  private hand: THREE.Mesh;
+  private metal = vmMaterial(0x16171a, 0.5, 40, this.bounce, this.ambient);
+  private flesh = vmMaterial(null, 0.08, 14, this.bounce, this.ambient);
+  private baseTorch = torchGeometry(0.0165);
+  private anodized?: THREE.MeshStandardMaterial;
+  private projection = new THREE.Vector2();
+  private skin = handSkinMaterial();
+  private baseHand: THREE.BufferGeometry;
+  private photoHand?: THREE.BufferGeometry;
+  private worldLights = new THREE.Group();
 
   constructor() {
     const R = 0.0165;
-    const metal = vmMaterial(0x16171a, 0.5, 40, this.bounce, this.ambient);
-    const flesh = vmMaterial(null, 0.08, 14, this.bounce, this.ambient);
-    const torch = new THREE.Mesh(torchGeometry(R), metal);
-    const hand = new THREE.Mesh(sculptHand(R), flesh);
+    this.torch = new THREE.Mesh(this.baseTorch, this.metal);
+    this.baseHand = sculptHand(R);
+    this.hand = new THREE.Mesh(this.baseHand, this.flesh);
+    this.torch.receiveShadow = this.hand.receiveShadow = true;
     const lens = new THREE.Mesh(new THREE.CircleGeometry(R * 1.38, 24), this.lensMat);
     lens.position.z = -0.0875;
     lens.rotation.y = Math.PI;
-    this.hold.add(torch, hand, lens);
+    this.hold.add(this.torch, this.hand, lens);
     this.hold.position.set(0.14, -0.15, -0.34);
     this.hold.rotation.set(0.1, 0.12, 0.25);
     this.hold.scale.setScalar(1.15);
     this.rig.add(this.hold);
-    this.scene.add(this.rig);
+    this.scene.add(this.rig, this.worldLights);
+  }
+
+  /** Light the foreground with the same incident light and world-space shadows as the corridor. */
+  setPhotoreal(on: boolean, lamps: THREE.PointLight[], bounce: THREE.SpotLight, hemi: THREE.HemisphereLight, room: THREE.Texture) {
+    this.hand.geometry = on ? (this.photoHand ??= photoHandGeometry(this.baseHand, 0.0165, fingers)) : this.baseHand;
+    this.hand.material = on ? this.skin : this.flesh;
+    this.torch.geometry = on ? photorealTorch().geometry : this.baseTorch;
+    this.torch.material = on ? (this.anodized ??= heldMetal(room, this.projection)) : this.metal;
+    this.worldLights.visible = on;
+    if (!on || this.worldLights.children.length) return;
+
+    // The overlay has its own depth buffer. Its lamps borrow the shadow maps rendered by the
+    // world immediately before it. The torch's outgoing beam never illuminates its own hand.
+    const sources = [...lamps, bounce, hemi];
+    const gripShadows = new GripShadows(this.hand, this.torch, [...lamps, bounce]);
+    const copies = sources.map(source => {
+      const copy = source.clone(false);
+      copy.matrixWorldAutoUpdate = false;
+      copy.color = source.color;
+      if (source instanceof THREE.PointLight && copy instanceof THREE.PointLight) copy.shadow = source.shadow;
+      if (source instanceof THREE.SpotLight && copy instanceof THREE.SpotLight) {
+        copy.shadow = source.shadow;
+        copy.target = source.target;
+      }
+      this.worldLights.add(copy);
+      return copy;
+    });
+    this.scene.onBeforeRender = (renderer, _scene, camera) => {
+      if (!this.worldLights.visible) return;
+      this.projection.set(camera.projectionMatrix.elements[0], camera.projectionMatrix.elements[5]);
+      gripShadows.update(renderer, this.hold);
+      sources.forEach((light, i) => {
+        const copy = copies[i];
+        copy.matrixWorld.copy(light.matrixWorld);
+        copy.intensity = light.visible ? light.intensity : 0;
+        copy.castShadow = light.castShadow;
+        if ('distance' in light && 'distance' in copy) copy.distance = light.distance;
+      });
+    };
   }
 
   get visible(): boolean {

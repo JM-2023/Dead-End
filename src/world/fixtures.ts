@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WORLD } from '../config';
+import { isPhotoreal } from '../render/surface';
 import type { Lamp } from './props';
 
 /**
@@ -72,6 +73,13 @@ function part(geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: numb
   return m;
 }
 
+/** Switch these opaque parts with the quality setting, including fittings built after a mode switch. */
+export function photoOccluder(mesh: THREE.Mesh) {
+  mesh.userData.photoOccluder = true;
+  mesh.castShadow = mesh.receiveShadow = isPhotoreal();
+  return mesh;
+}
+
 function glassMat(color: number, on: boolean): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color: 0x2a2724, roughness: 0.2, emissive: color, emissiveIntensity: on ? 2.5 : 0 });
 }
@@ -120,11 +128,13 @@ export function fluorescentFixture(parent: THREE.Object3D, x: number, z: number,
     for (const sz of [-1, 1]) g.add(part(G.box, M.metal, 0, -0.13, sz * 0.125, 1.2, 0.02, 0.004));
     for (let i = 0; i < 9; i++) g.add(part(G.box, M.metal, -0.56 + i * 0.14, -0.13, 0, 0.004, 0.022, 0.25));
   }
-  for (const o of g.children) o.castShadow = false;
   parent.add(g);
   return {
     x,
     y: H - drop - 0.3,
+    emitterLift: 0.17,
+    tubeAxis: new THREE.Vector3(0.56, 0, 0).applyQuaternion(g.quaternion),
+    uplight: 0.17,
     z,
     color: new THREE.Color(LIGHT.tube),
     power,
@@ -153,6 +163,7 @@ export function cagedBulb(parent: THREE.Object3D, x: number, z: number, mode: La
   return {
     x,
     y: H - drop - 0.2,
+    uplight: 0.45,
     z,
     color: new THREE.Color(LIGHT.bulb),
     power,
