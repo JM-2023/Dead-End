@@ -125,6 +125,7 @@ To keep the machine cool, the game never draws more frames than it needs:
 - Menus and the title screen draw at 30 frames per second, and a paused game at 5.
 - Each quality level has a pixel budget, so a large or very sharp screen does not multiply the work.
 - In Photoreal, the resolution lowers itself if the GPU cannot keep up, and recovers when it can.
+- A lamp's shadows are only redrawn when something it can see has moved, so nothing changes on screen. Movement entirely behind walls does not count. The torch's shadows are not drawn while it is off.
 
 An earlier build on an Apple M4 Max with a 1280 x 720 Retina window used about 23% of the GPU in Normal and 9% in Low at 60 fps.
 
@@ -150,6 +151,7 @@ src/
     propkit.ts          Bevelled boxes, lathe shapes, contact shadows, sculpted bodies
     fixtures.ts         Light fittings: fluorescent tubes, caged bulbs
     props.ts            Keys, pickups, lamps, exit door, claw marks
+    sight.ts            What a lamp can see past the walls, for skipping shadow redraws
   entities/
     player.ts           Movement, stamina, blink, health, hit reaction, camera
     creature.ts         Sculpted creature model and procedural animation
@@ -160,6 +162,7 @@ src/
     post.ts             HDR post pass: ambient occlusion, bloom, tone mapping, grading, lens effects
     surface.ts          Photoreal material detail: parallax relief, micro detail, wet patches, skin
     dust.ts             Dust drifting in the flashlight beam
+    shadowWatch.ts      Skips shadow map redraws that would draw the same picture
   systems/
     audio.ts            WebAudio: positional emitters, reverb, synthesised sounds
     director.ts         Scares staged while nothing is hunting you
@@ -189,6 +192,7 @@ The tests check these things:
 - The leaderboard ranks runs correctly, lists each player once, keeps names English-only, and never loses anyone's best run.
 - The sculpting mesher builds a closed, outward-facing mesh with valid skin weights.
 - Saved settings from older versions are mapped onto the current quality levels and frame rate limits.
+- A lamp's shadow redraw is skipped only when nothing it can see has changed, and walls never hide anything a line of sight reaches.
 - Every source file is English-only.
 
 ## Audio

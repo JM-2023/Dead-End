@@ -6,6 +6,8 @@ import { Player, type BlinkSpot } from './entities/player';
 import { Dust } from './render/dust';
 import { Post } from './render/post';
 import { fixtureShapes } from './render/fixtureLight';
+import { ShadowScan, ShadowWatch } from './render/shadowWatch';
+import { Sight } from './world/sight';
 import { applyProps, enhanceTree, isPhotoreal, setPhotoreal } from './render/surface';
 import { diffuseReflectance, furnitureBlocks, shellHit } from './render/torchBounce';
 import { ViewModel, torchGeometry } from './render/viewmodel';
@@ -37,6 +39,7 @@ interface LevelStats {
   blinks: number;
 }
 
+const IDENTITY = new THREE.Matrix4();
 const VOICE_VOL: Record<MonsterVoice, number> = { roar_spot: 1, growl_ambush: 0.9, growl_lurk: 0.75, growl_search: 0.8, growl_warn: 0.8, bite: 1, growl_feed: 0.85 };
 
 
@@ -132,7 +135,23 @@ export class Game {
 
   private flashlight: THREE.SpotLight;
   private hemi: THREE.HemisphereLight;
-  private pool: { light: THREE.PointLight; lamp: Lamp | null; fade: number; shadowLamp: Lamp | null; nextShadow: number }[] = [];
+  private pool: {
+    light: THREE.PointLight;
+    lamp: Lamp | null;
+    fade: number;
+    shadowLamp: Lamp | null;
+    nextShadow: number;
+    /** What its shadow map was last drawn from. */
+    watch: ShadowWatch;
+    /** Redraw the shadow map this frame: 1 if anything in reach changed, 2 regardless. */
+    refresh: 0 | 1 | 2;
+  }[] = [];
+  /** The shadow casters in the scene this frame, for the watches. */
+  private shadowScan = new ShadowScan();
+  /** The maze's walls, which hide whatever is behind them from a lamp's shadow map. */
+  private walls: THREE.Mesh | null = null;
+  /** What each lamp can see past the walls, for as long as it hangs still (null once it moves). */
+  private sights = new Map<Lamp, { x: number; y: number; z: number; bothSides: boolean; sight: Sight | null }>();
   private poolT = 0;
   private viewmodel = new ViewModel();
   private nextFrame = 0;
@@ -195,7 +214,7 @@ export class Game {
       light.shadow.bias = -0.00006;
       light.shadow.autoUpdate = false;
       this.scene.add(light);
-      this.pool.push({ light, lamp: null, fade: 0, shadowLamp: null, nextShadow: 0 });
+      this.pool.push({ light, lamp: null, fade: 0, shadowLamp: null, nextShadow: 0, watch: new ShadowWatch(), refresh: 0 });
     }
     this.scene.add(this.dust.points);
     this.bounce.visible = false;
@@ -206,6 +225,7 @@ export class Game {
     this.bounce.shadow.bias = -0.0002;
     this.bounce.shadow.radius = 3;
     this.scene.add(this.bounce, this.bounce.target);
+    this.scene.onBeforeRender = () => this.settleShadows();
 
     // The torch lying on the floor once it has been knocked out of your hand.
     this.droppedTorch = new THREE.Mesh(this.droppedGeometry, this.droppedMaterial);
@@ -333,7 +353,9 @@ export class Game {
         slot.light.castShadow = photo;
         slot.light.shadow.needsUpdate = photo;
         slot.nextShadow = 0;
+        slot.watch.forget();
       }
+      this.sights.clear();
       this.scene.traverse((o) => {
         if (o.userData.photoOccluder) o.castShadow = o.receiveShadow = photo;
         const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
@@ -500,9 +522,13 @@ export class Game {
       p.lamp = null;
       p.shadowLamp = null;
       p.light.intensity = 0;
+      p.refresh = 0;
+      p.watch.forget();
     }
     this.bounce.intensity = 0;
     this.poolT = 0;
+    this.walls = null;
+    this.sights.clear();
   }
 
   /** Walls, floor, ceiling, pipes, lamps, claw marks and the exit door for the current maze. */
@@ -510,7 +536,9 @@ export class Game {
     const maze = this.maze;
     const world = new THREE.Group();
     this.world = world;
-    world.add(buildMazeMeshes(maze, this.surfaces, (i, j) => tileZone(maze, this.zones, i, j), this.tex.ceiling));
+    const shell = buildMazeMeshes(maze, this.surfaces, (i, j) => tileZone(maze, this.zones, i, j), this.tex.ceiling);
+    world.add(shell);
+    this.walls = shell.getObjectByName('walls') as THREE.Mesh;
     world.add(buildPipes(maze, () => this.rng.next()));
     this.lamps = lamps(world);
     buildDecals(maze, () => this.rng.next(), this.tex.scratch, world);
@@ -1561,6 +1589,51 @@ export class Game {
     light.shadow.autoUpdate = true;
   }
 
+  /**
+   * Runs after the world matrices are updated and before the shadow pass. A shadow map is only
+   * redrawn when the drawing would differ from the one it holds (see ShadowWatch), and a dark
+   * torch needs none, so skipping those changes nothing on screen.
+   */
+  private settleShadows() {
+    const torch = this.flashlight.shadow;
+    torch.autoUpdate = this.flashlight.intensity > 0 || !torch.map;
+    if (!this.pool.some((s) => s.refresh)) return;
+    this.shadowScan.scan(this.scene);
+    const walled = this.wallShadowSides();
+    for (const slot of this.pool) {
+      if (!slot.refresh) continue;
+      const sight = walled && slot.lamp ? this.sightFor(slot.lamp, slot.light, walled === 2) : null;
+      if (slot.watch.changed(this.shadowScan, slot.light, sight) || slot.refresh === 2) slot.light.shadow.needsUpdate = true;
+      slot.refresh = 0;
+    }
+  }
+
+  /**
+   * How the walls are drawn into shadow maps where the maze plan says they stand: 2 from both
+   * sides, 1 from the far side only (as single-sided faces are), 0 not reliably.
+   */
+  private wallShadowSides(): 0 | 1 | 2 {
+    const w = this.walls;
+    if (!w || !this.shadowScan.casters.includes(w) || !w.matrixWorld.equals(IDENTITY)) return 0;
+    const mats = w.material as THREE.Material[];
+    if (!mats.every((m) => m.visible && m.side === THREE.FrontSide)) return 0;
+    return mats.every((m) => m.shadowSide === THREE.DoubleSide) ? 2 : mats.every((m) => m.shadowSide === null || m.shadowSide === THREE.BackSide) ? 1 : 0;
+  }
+
+  /** What a lamp's light can see past the walls, or null if the lamp has moved since it was first asked. */
+  private sightFor(lamp: Lamp, light: THREE.PointLight, bothSides: boolean): Sight | null {
+    const e = light.matrixWorld.elements;
+    const known = this.sights.get(lamp);
+    if (!known || known.bothSides !== bothSides) {
+      // In plan the shadow map's cube reaches the light's distance times root two; casters stretch it a few metres.
+      const sight = new Sight(this.maze, e[12], e[13], e[14], light.distance * Math.SQRT2 + 8, WORLD.height, bothSides);
+      this.sights.set(lamp, { x: e[12], y: e[13], z: e[14], bothSides, sight });
+      return sight;
+    }
+    if (known.x !== e[12] || known.y !== e[13] || known.z !== e[14]) known.sight = null;
+    return known.sight;
+  }
+
   /** A posed capsule from the feet to the skull keeps a close creature's silhouette off the wall probe. */
   private creatureBlocksBounce(model: CreatureModel, distance: number) {
     const root = model.root.position;
@@ -1620,8 +1693,12 @@ export class Game {
       if (!l) {
         light.intensity = 0;
         slot.shadowLamp = null;
+        slot.refresh = 0;
         // A samplerCubeShadow must have a depth cubemap even when the light is dark.
-        if (light.castShadow && !light.shadow.map) light.shadow.needsUpdate = true;
+        if (light.castShadow && !light.shadow.map) {
+          light.shadow.needsUpdate = true;
+          slot.watch.forget();
+        }
         continue;
       }
       slot.fade = Math.min(1, slot.fade + dt * 3);
@@ -1629,8 +1706,10 @@ export class Game {
       if (light.castShadow) fixtureShapes[i].set(l.tubeAxis?.x ?? 0, l.tubeAxis?.y ?? 0, l.tubeAxis?.z ?? 0, l.uplight ?? 0);
       light.color.copy(l.color);
       light.intensity = l.power * l.level * slot.fade;
-      if (light.castShadow && (!light.shadow.map || slot.shadowLamp !== l || (light.intensity > 0.03 && this.t >= slot.nextShadow))) {
-        light.shadow.needsUpdate = true;
+      const forced = !light.shadow.map || slot.shadowLamp !== l;
+      if (light.castShadow && (forced || (light.intensity > 0.03 && this.t >= slot.nextShadow))) {
+        // Redrawn just before the shadow pass, and only if the drawing would change (settleShadows).
+        slot.refresh = forced ? 2 : 1;
         // Light output can flicker every frame without changing its depth map.
         slot.nextShadow = this.t + (i === 0 ? 1 / 30 : i === 1 ? 1 / 8 : 1 / 7);
         slot.shadowLamp = l;
